@@ -2,14 +2,26 @@
 
 [返回开发方案](../README.md)
 
-Stage 1 通过后，在同一网关加 `/agent`。复用现有 Mac CLI。它读取 `MAC_MCP_URL` 和 `MAC_MCP_DEVICE_KEY`，校验服务器证书后主动连接，并在终端显示启动时生成的标记。 [Mac CLI 启动和配置](../../README.md)
+本阶段复用已经实现的 OAuth 和 MCP 入口，在同一个 Go 网关加入 `/agent`。Mac CLI 读取 `MAC_MCP_URL` 和 `MAC_MCP_DEVICE_KEY`，校验服务器证书后主动连接，并在终端显示启动时生成的标记。公网 ChatGPT 联调暂缓。 [Mac CLI 启动和配置](../../README.md)
 
-## 网关待实现工作
+## 网关行为
 
-1. 在 WebSocket 升级前校验 `Authorization: Bearer <设备密钥>`。设备密钥独立于网页 OAuth 令牌，两条路径分别校验。反代按实际环境转发 HTTPS 和 WebSocket。
-2. 每个网关只接纳一条有效设备连接，收到 `ready` 后才用于调用。用 Ping/Pong 检测断线，关闭失效连接与该连接的等待项。反代的空闲关闭时间要覆盖心跳。轮换设备密钥时关闭旧连接。
-3. 在 `/mcp` 注册 `mac_ping`。网关验证工具参数，分配调用 ID 和截止时间，发送给当前 Mac。网关只接受来自当前连接、符合该工具结果格式且 ID 匹配的回复。
-4. 增加跨设备联调。实际 ChatGPT 调用 `mac_ping` 时，返回和 Mac 终端显示相同的标记。
+1. 网关在 WebSocket 升级前校验设备专用 Bearer 密钥。`/mcp` 继续校验 OAuth 令牌。
+2. 网关保留一条设备连接。新连接须在 5 秒内发送 `ready`，有连接占用时第二条连接收到 HTTP `409`。网关每 20 秒发送 Ping，等待 Pong 最多 5 秒。断开后，CLI 自动重连。 [Go WebSocket 心跳](https://pkg.go.dev/github.com/coder/websocket@v1.8.15#Conn.Ping)
+3. 经过 OAuth 授权的客户端可以调用只读工具 `mac_ping`。网关生成调用 ID 和 5 秒截止时间，转发给当前设备，并校验回复 ID 与结果结构。设备发回的 UUID 标记与 CLI 终端一致。
+
+## 配置与本地联调
+
+在网关和 Mac 的受保护配置中设置同一个 `MAC_MCP_DEVICE_KEY`。密钥用 `openssl rand -hex 32` 生成，独立于网关的 `MCP_OWNER_KEY`。Go 程序读取到设备密钥后启用 `/agent` 和 `mac_ping`。更换设备密钥时更新两端配置并重启网关与 CLI。公网部署时，HTTPS 反向代理将 WebSocket 升级请求转发到网关，保留公开域名的 `Host` 与 `Authorization`，空闲超时应覆盖心跳周期。
+
+在源码根目录运行下列命令。测试在回环地址启动带临时证书的网关，通过真实 CLI 和 MCP 客户端核对标记。
+
+```sh
+npm ci
+(cd server && go test -v -run 'Test(DeviceRelay|MacCLIThroughGateway)$')
+```
+
+部署后，Mac 端的 `MAC_MCP_URL` 指向 `wss://<部署域名>/agent`。在 ChatGPT 中调用 `mac_ping`，应返回 Mac 终端的 `Probe marker`。
 
 ## 设备消息格式
 
@@ -21,7 +33,7 @@ Stage 1 通过后，在同一网关加 `/agent`。复用现有 Mac CLI。它读�
 | 网关 → Mac | `call` | `id`（非空字符串，最多 128 字符）、`tool`、`args`、`expires_at` |
 | Mac → 网关 | `result` | 同一 `id`，附成功数据 `result` 或失败原因 `error.code` |
 
-`mac_ping` 的 `args` 是空对象。成功结果包含 `status: "ok"`、`platform` 和 `marker`。CLI 当前单条接收消息上限为 64 KiB。网关发送的调用要满足该上限，网关接收 Mac 返回值的容量按工具单独设置。
+`mac_ping` 的 `args` 是空对象。成功结果包含 `status`（值为 `ok`）、`platform` 和 `marker`（UUID）。CLI 单条接收消息上限为 64 KiB，网关在本阶段接收设备消息上限为 4 KiB。
 
 ## 断线与超时处理
 
@@ -30,20 +42,22 @@ Stage 1 通过后，在同一网关加 `/agent`。复用现有 Mac CLI。它读�
 | Mac 离线或还未发送 `ready` | 返回 `DEVICE_OFFLINE` |
 | 已有一个设备调用在途 | 返回 `DEVICE_BUSY`，完成后可重新请求 |
 | 调用到达 Mac 时已过期 | CLI 返回 `CALL_EXPIRED` |
-| 只读请求超时或连接中断 | 结束等待，重连后可以发起新读取 |
-| 已发送的短任务或输入动作没有拿到确认 | 网关返回 `OUTCOME_UNKNOWN`。如果 HTTP 请求也已关闭，使用新请求查询实际状态 |
+| 只读请求超时或连接中断 | 分别返回 `DEVICE_TIMEOUT` 或 `DEVICE_OFFLINE` |
+| 匹配当前调用的结果格式错误 | 返回 `INVALID_DEVICE_RESULT` |
 | 回应来自旧连接、已超时或已结束的 ID | 丢弃回应，以免影响下一次调用 |
 
-网关分别管理网页请求等待和设备执行。网页请求中止时释放其等待资源，已发送的调用保留到设备回应或截止时间。Mac 若仍在执行某个任务，在本机拒绝新的设备任务，直到当前任务退出。设备重连后只接收新调用。
+网页请求中止后，已发出的调用仍保留到设备回应、断线或截止时间。设备重连后只接收新调用。后续 Stage 增加会改变状态的工具时，已发送但没收到确认的操作以 `OUTCOME_UNKNOWN` 表示，用户可以发起新请求查询实际状态。
 
 ## 交付物
 
-可部署的 `/agent`、从 `/mcp` 转发的 `mac_ping`，以及实际 ChatGPT 到 Mac 的端到端验收记录。
+已实现的 `/agent`、从 `/mcp` 转发的 `mac_ping`，以及本地端到端验收记录。公网端到端记录随网页端联调补齐。
 
 ## 验收清单
 
 - [x] 本地 TLS 测试验证 Mac CLI 的设备认证、`mac_ping`、过期请求拒绝和重连。
-- [ ] 在真实 ChatGPT 调用 `mac_ping`，取得和 Mac 终端一致的标记。
-- [ ] 设备密钥与 OAuth 令牌不能混用，错误设备密钥无法升级连接。
-- [ ] 在没有设备、设备尚未就绪和已有调用时，分别验证离线与忙的返回。
-- [ ] 停止与重启 CLI、重启网关或切换网络后，只接收新调用。迟到响应不会被送给下一次调用。
+- [x] 本地 MCP 客户端通过 Go 网关调用真实 CLI，取得和 Mac 终端一致的标记。
+- [x] 错误设备密钥无法升级连接，设备密钥与 OAuth 令牌分别验证。
+- [x] 验证未就绪、离线、重复连接、设备忙、超时和迟到响应。
+- [x] 本地 HTTPS 反代下，编译后的网关通过心跳与进程重启测试。CLI 重连后能接收新调用，重启 CLI 后返回新标记。
+- [ ] 在真实 ChatGPT 中调用 `mac_ping`，取得和 Mac 终端一致的标记。
+- [ ] 在部署环境中验证网关重启与跨设备网络变化后的重连。

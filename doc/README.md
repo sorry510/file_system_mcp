@@ -5,8 +5,8 @@
 ## 当前进度
 
 - Mac 端 CLI `0.1.0` 已实现。使用 Node.js 和 `ws`，在终端启动，按 Ctrl+C 断开。当前支持 `mac_ping`。本地 TLS 测试已验证设备密钥、过期请求拒绝、响应与重连。源码和本地 npm 包都已验证 `npx` 入口。 [Mac CLI 使用说明](../README.md)
-- Go 网关已实现 `/mcp`、OAuth 授权与令牌端点，以及只读的 `server_ping`。部署域名待定，公网 HTTPS 和 ChatGPT 网页端的实际授权与调用在 Stage 1 验收。 [网关启动方式](stages/stage-01-mcp-ingress.md)
-- Mac 的 `/agent` 服务端接入在 Stage 2 实现。
+- Go 网关已实现 `/mcp`、OAuth 授权与令牌端点，以及只读的 `server_ping`。Stage 1 已通过本地联调，公网验收暂缓。 [网关启动方式](stages/stage-01-mcp-ingress.md)
+- Stage 2 的 `/agent` 与 `mac_ping` 已实现。本地 MCP 客户端能通过 Go 网关调用真实 Mac CLI，得到与终端一致的标记。 [设备配置与联调](stages/stage-02-agent-websocket.md)
 
 ## 两条连接
 
@@ -50,8 +50,8 @@ Desktop Commander 参考范围是 `remote` 的命令行体验和设备本地执�
 | Stage | 前置条件 | 阶段验收 | 当前状态 |
 | --- | --- | --- | --- |
 | [0 选型与部署条件](stages/stage-00-validation.md) | 目标 ChatGPT 账号与自己的 Mac | 定下网关技术、认证方式和部署条件 | Go 与内置 OAuth 已定，域名待定 |
-| [1 网关 OAuth 和服务器测试调用](stages/stage-01-mcp-ingress.md) | Go 和内置 OAuth 已定，公网验收需要域名与 HTTPS | ChatGPT OAuth 登录后能发现并调用 `server_ping` | 本地联调通过，待公网验收 |
-| [2 WSS 设备通道与端到端联调](stages/stage-02-agent-websocket.md) | Stage 1 的 MCP 入口与现有 CLI | ChatGPT 返回和 Mac 终端一致的 `mac_ping` 标记 | CLI 已验证，待实现网关 |
+| [1 网关 OAuth 和服务器测试调用](stages/stage-01-mcp-ingress.md) | Go 和内置 OAuth 已定，公网验收需要域名与 HTTPS | ChatGPT OAuth 登录后能发现并调用 `server_ping` | 本地联调通过，公网验收暂缓 |
+| [2 WSS 设备通道与端到端联调](stages/stage-02-agent-websocket.md) | 已实现的 MCP 入口与现有 CLI | ChatGPT 返回和 Mac 终端一致的 `mac_ping` 标记 | 本地端到端通过，网页端联调暂缓 |
 | [3 日用文件和预设任务](stages/stage-03-development-tools.md) | Stage 2 通过 | 网页端读取一份真实授权文件，按需完成一次预设任务 | 待开发 |
 | [4 单窗口操作](stages/stage-04-desktop-control.md) | Stage 2 通过，实际需要操作其他应用 | 已授权窗口完成截图、点击、复查 | 可选 |
 | [5 个人运行交付](stages/stage-05-operations.md) | Stage 3 或选定的日用流程已验收 | 按说明启动、停用、撤销、恢复并完成同一日用流程 | 待开发 |

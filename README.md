@@ -22,7 +22,7 @@ MAC_MCP_DEVICE_KEY=replace-with-your-device-key
 npx --yes . remote --env-file "$HOME/.config/personal-mac-mcp/remote.env"
 ```
 
-`--env-file` 指向你保存的配置。也可以直接设置这两个环境变量，环境变量优先。设备密钥应与网关 `/agent` 配置一致。
+`--env-file` 指向你保存的配置。也可以直接设置这两个环境变量，环境变量优先。使用 `openssl rand -hex 32` 生成设备密钥，并在网关和 Mac 的受保护配置中保存同一个值。
 
 ## 本地打包与联调
 
@@ -32,8 +32,8 @@ npx --yes --package ./personal-mac-mcp-0.1.0.tgz -- personal-mac-mcp remote --he
 npm test
 ```
 
-测试用 OpenSSL 生成临时证书，在回环地址启动 WSS 测试网关。当前 CLI 支持 `mac_ping`，Go 网关的 `/agent` 接入在 Stage 2 实现。 [设备协议](doc/stages/stage-02-agent-websocket.md)
+CLI 测试用 OpenSSL 生成临时证书，在回环地址启动 WSS 测试网关。Go 的 Stage 2 集成测试会启动实际 CLI，并将 MCP 返回的 `mac_ping` 标记与终端输出比对。 [设备协议与联调命令](doc/stages/stage-02-agent-websocket.md)
 
 ## Go 网关
 
-从源码仓库的 `server/` 编译和启动一个 Go 进程，提供内置 OAuth 和 MCP `server_ping`。域名由部署配置决定。 [网关启动与联调](doc/stages/stage-01-mcp-ingress.md) · [整体方案](doc/README.md)
+从源码仓库的 `server/` 编译和启动一个 Go 进程，提供内置 OAuth 和 MCP `server_ping`。配置 `MAC_MCP_DEVICE_KEY` 后，同一程序接收 `/agent` 连接并提供 `mac_ping`。 [网关启动](doc/stages/stage-01-mcp-ingress.md) · [设备配置](doc/stages/stage-02-agent-websocket.md) · [整体方案](doc/README.md)

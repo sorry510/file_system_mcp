@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,30 +21,53 @@ import (
 const testVerifier = "0123456789abcdefghijklmnopqrstuvwxyz-._~012"
 
 type gatewayFixture struct {
-	origin string
-	client *http.Client
-	key    string
+	origin           string
+	client           *http.Client
+	key              string
+	server           *httptest.Server
+	agentConnections <-chan net.Conn
 }
 
-func newTestGateway(t *testing.T) gatewayFixture {
+func newTestGateway(t *testing.T, deviceKey string) gatewayFixture {
 	t.Helper()
 	local := httptest.NewUnstartedServer(nil)
 	t.Cleanup(local.Close)
-	origin := "http://" + local.Listener.Addr().String()
+	scheme := "http://"
+	if deviceKey != "" {
+		scheme = "https://"
+	}
+	origin := scheme + local.Listener.Addr().String()
 	issuer, err := parseOrigin(origin)
 	if err != nil {
 		t.Fatal(err)
 	}
 	key := bytes.Repeat([]byte{0xa1}, 32)
-	handler, err := newGateway(issuer, key, oauthClient{id: chatGPTClientID, redirectURI: chatGPTRedirect})
+	handler, err := newGateway(issuer, key, oauthClient{id: chatGPTClientID, redirectURI: chatGPTRedirect}, deviceKey)
 	if err != nil {
 		t.Fatal(err)
 	}
 	local.Config.Handler = handler
-	local.Start()
+	var agentConnections chan net.Conn
+	if deviceKey == "" {
+		local.Start()
+	} else {
+		agentConnections = make(chan net.Conn, 4)
+		local.Config.ConnState = func(conn net.Conn, state http.ConnState) {
+			if state == http.StateHijacked {
+				select {
+				case agentConnections <- conn:
+				default:
+				}
+			}
+		}
+		local.StartTLS()
+	}
 	client := local.Client()
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return gatewayFixture{origin: origin, client: client, key: hex.EncodeToString(key)}
+	return gatewayFixture{
+		origin: origin, client: client, key: hex.EncodeToString(key), server: local,
+		agentConnections: agentConnections,
+	}
 }
 
 func (g gatewayFixture) authorizeParams() url.Values {
@@ -134,7 +158,7 @@ func assertOAuthError(t *testing.T, resp *http.Response, code string) {
 }
 
 func TestGatewayOAuthAndMCP(t *testing.T) {
-	g := newTestGateway(t)
+	g := newTestGateway(t, "")
 	resp, err := g.client.Post(g.origin+mcpPath, "application/json", strings.NewReader("{}"))
 	checkResponse(t, resp, err, http.StatusUnauthorized)
 	metadataURL := g.origin + resourceMetadataPath + mcpPath
@@ -242,7 +266,7 @@ func (b bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func TestAuthorizationRestrictions(t *testing.T) {
-	g := newTestGateway(t)
+	g := newTestGateway(t, "")
 	params := g.authorizeParams()
 	params.Set("owner_key", strings.Repeat("b2", 32))
 	resp, err := g.client.PostForm(g.origin+authorizePath, params)
@@ -286,7 +310,7 @@ func TestAuthorizationRestrictions(t *testing.T) {
 }
 
 func TestGatewayRejectsUnexpectedOriginAndHost(t *testing.T) {
-	g := newTestGateway(t)
+	g := newTestGateway(t, "")
 	req, err := http.NewRequest(http.MethodPost, g.origin+mcpPath, strings.NewReader("{}"))
 	if err != nil {
 		t.Fatal(err)
@@ -305,7 +329,7 @@ func TestGatewayRejectsUnexpectedOriginAndHost(t *testing.T) {
 }
 
 func TestAuthorizationCodeCanBeRedeemedOnlyOnceConcurrently(t *testing.T) {
-	g := newTestGateway(t)
+	g := newTestGateway(t, "")
 	form := g.tokenParams(g.issueCode(t))
 	start := make(chan struct{})
 	results := make(chan int, 2)

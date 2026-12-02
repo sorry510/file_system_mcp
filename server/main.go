@@ -47,7 +47,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	handler, err := newGateway(issuer, ownerKey, client)
+	handler, err := newGateway(issuer, ownerKey, client, os.Getenv("MAC_MCP_DEVICE_KEY"))
 	if err != nil {
 		return err
 	}
