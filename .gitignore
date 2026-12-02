@@ -1,4 +1,7 @@
 node_modules/
+/dist/
 *.tgz
 .env
 .env.*
+gateway.env
+remote.env

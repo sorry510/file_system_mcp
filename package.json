@@ -7,7 +7,15 @@
   "bin": {
     "personal-mac-mcp": "bin/cli.js"
   },
-  "files": ["bin/", "src/", "doc/"],
+  "files": [
+    "bin/",
+    "src/",
+    "doc/",
+    "deploy/gateway.env.example",
+    "deploy/remote.env.example",
+    "deploy/Caddyfile.example",
+    "deploy/personal-mac-mcp.service"
+  ],
   "engines": {
     "node": ">=22.12.0"
   },

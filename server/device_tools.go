@@ -109,7 +109,7 @@ func deviceTool(name, description, parameter string, readOnly bool) *mcp.Tool {
 }
 
 func addAgentTool[Args, Result any](server *mcp.Server, agent *agentRelay, tool *mcp.Tool, valid func(Args, Result) bool) {
-	mcp.AddTool(server, tool, func(ctx context.Context, _ *mcp.CallToolRequest, args Args) (*mcp.CallToolResult, Result, error) {
+	addLoggedTool(server, tool, func(ctx context.Context, _ *mcp.CallToolRequest, args Args) (*mcp.CallToolResult, Result, error) {
 		var result Result
 		response, err := agent.call(ctx, tool.Name, args)
 		if err != nil {

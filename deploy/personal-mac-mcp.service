@@ -1,0 +1,14 @@
+[Unit]
+Description=Personal Mac MCP gateway
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+DynamicUser=yes
+EnvironmentFile=/etc/personal-mac-mcp/gateway.env
+ExecStart=/usr/local/bin/personal-mac-mcp-server
+Restart=on-failure
+RestartSec=3s
+
+[Install]
+WantedBy=multi-user.target

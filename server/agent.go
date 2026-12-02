@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
@@ -27,12 +26,16 @@ const (
 	desktopCallWait = 8 * time.Second
 )
 
-var (
-	errDeviceOffline = errors.New("DEVICE_OFFLINE")
-	errDeviceBusy    = errors.New("DEVICE_BUSY")
-	errDeviceTimeout = errors.New("DEVICE_TIMEOUT")
-	errDeviceResult  = errors.New("INVALID_DEVICE_RESULT")
-	errUnknownResult = errors.New("OUTCOME_UNKNOWN")
+type deviceError string
+
+func (code deviceError) Error() string { return string(code) }
+
+const (
+	errDeviceOffline deviceError = "DEVICE_OFFLINE"
+	errDeviceBusy    deviceError = "DEVICE_BUSY"
+	errDeviceTimeout deviceError = "DEVICE_TIMEOUT"
+	errDeviceResult  deviceError = "INVALID_DEVICE_RESULT"
+	errUnknownResult deviceError = "OUTCOME_UNKNOWN"
 )
 
 type agentRelay struct {
@@ -212,7 +215,7 @@ func (a *agentRelay) call(ctx context.Context, tool string, args any) (json.RawM
 		timeout = desktopCallWait
 	}
 	call := &deviceCall{
-		id:       rand.Text(),
+		id:       callID(ctx),
 		tool:     tool,
 		args:     args,
 		deadline: time.Now().Add(timeout),
@@ -284,7 +287,7 @@ func (message agentMessage) payload() (json.RawMessage, error) {
 			"DESKTOP_DISABLED", "DESKTOP_HELPER_FAILED", "DESKTOP_SESSION_INACTIVE",
 			"SCREEN_PERMISSION_DENIED", "ACCESSIBILITY_PERMISSION_DENIED", "WINDOW_UNAVAILABLE", "WINDOW_CHANGED",
 			"SCREEN_CAPTURE_FAILED", "INVALID_SNAPSHOT", "CONTROL_UNAVAILABLE", "OUTCOME_UNKNOWN":
-			return nil, errors.New(message.Error.Code)
+			return nil, deviceError(message.Error.Code)
 		}
 	}
 	return nil, errDeviceResult

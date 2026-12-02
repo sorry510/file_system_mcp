@@ -35,8 +35,9 @@ npx --yes . remote --env-file "$HOME/.config/personal-mac-mcp/remote.env"
 ## 本地打包与联调
 
 ```sh
-npm pack
-npx --yes --package ./personal-mac-mcp-0.1.0.tgz -- personal-mac-mcp remote --help
+mkdir -p dist
+npm pack --pack-destination dist
+npx --yes --package ./dist/personal-mac-mcp-0.1.0.tgz -- personal-mac-mcp remote --help
 npm test
 ```
 
@@ -45,3 +46,5 @@ CLI 测试用 OpenSSL 生成临时证书，在回环地址启动 WSS 测试网�
 ## Go 网关
 
 从源码仓库的 `server/` 编译和启动一个 Go 进程，提供内置 OAuth 和 MCP `server_ping`。配置 `MAC_MCP_DEVICE_KEY` 后，同一程序接收 `/agent` 连接并提供 Mac 工具。 [网关启动](doc/stages/stage-01-mcp-ingress.md) · [设备配置](doc/stages/stage-02-agent-websocket.md) · [整体方案](doc/README.md)
+
+部署、停止、轮换密钥及排错见 Stage 5。 [个人运行说明](doc/stages/stage-05-operations.md)

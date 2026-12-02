@@ -9,6 +9,7 @@
 - Stage 2 的 `/agent` 与 `mac_ping` 已实现。本地 MCP 客户端能通过 Go 网关调用真实 Mac CLI，得到与终端一致的标记。 [设备配置与联调](stages/stage-02-agent-websocket.md)
 - Stage 3 的工作区读取、目录列表和预设短任务已通过本地端到端测试。公网部署后在真实 ChatGPT 验证文件读取和任务确认。 [Stage 3 配置和联调](stages/stage-03-development-tools.md)
 - Stage 4 的窗口截图和点击已实现，并通过本机临时窗口测试。网页端的图片识别和动作确认待验收。 [Stage 4 配置和联调](stages/stage-04-desktop-control.md)
+- Stage 5 已补齐安装、启停和密钥轮换说明。本地通过 HTTPS 反代验证重连和旧凭据撤回，公网和实际 Mac 睡眠恢复待验收。 [Stage 5 个人运行说明](stages/stage-05-operations.md)
 
 ## 两条连接
 
@@ -56,7 +57,7 @@ Desktop Commander 参考范围是 `remote` 的命令行体验和设备本地执�
 | [2 WSS 设备通道与端到端联调](stages/stage-02-agent-websocket.md) | 已实现的 MCP 入口与现有 CLI | ChatGPT 返回和 Mac 终端一致的 `mac_ping` 标记 | 本地端到端通过，网页端联调暂缓 |
 | [3 日用文件和预设任务](stages/stage-03-development-tools.md) | Stage 2 本地链路可用，公网验收需要域名与 HTTPS | 网页端读取一份真实授权文件，按需完成一次预设任务 | 本地端到端通过，网页端待验收 |
 | [4 单窗口操作](stages/stage-04-desktop-control.md) | Stage 2 本地链路、Mac 屏幕录制与辅助功能权限 | 已授权窗口完成截图、点击、复查 | 截图与点击本地通过，网页端待验收 |
-| [5 个人运行交付](stages/stage-05-operations.md) | Stage 3 或选定的日用流程已验收 | 按说明启动、停用、撤销、恢复并完成同一日用流程 | 待开发 |
+| [5 个人运行交付](stages/stage-05-operations.md) | Stage 3 的本地日用流程可用 | 按说明启动、停用、撤销、恢复并完成同一日用流程 | 部署材料齐备，本地恢复通过，公网待验收 |
 | [6 版本发布与按需扩展](stages/stage-06-alternatives.md) | 有 npm 发布或新增能力的实际需求 | 通过所选项的验证 | 按需 |
 
 主线是 **Stage 0 → 1 → 2 → 3 → 5**。Stage 2 完成技术闭环，Stage 3 和 Stage 5 完成个人日用版。Stage 4 通过 Mac 本机配置按需启用，仍用同一个 CLI 启停。Stage 6 包括 Registry 发布和其他扩展。

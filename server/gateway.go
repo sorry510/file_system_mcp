@@ -44,7 +44,7 @@ func newGateway(issuer *url.URL, ownerKey []byte, client oauthClient, deviceKey 
 	mux.HandleFunc("POST "+tokenPath, oauth.token)
 
 	server := mcp.NewServer(&mcp.Implementation{Name: "personal-mac-mcp", Version: "0.1.0"}, nil)
-	mcp.AddTool(server, &mcp.Tool{
+	addLoggedTool(server, &mcp.Tool{
 		Name:        "server_ping",
 		Description: "Check if the MCP gateway is online.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
