@@ -18,12 +18,13 @@ import (
 )
 
 const (
-	agentPath      = "/agent"
-	agentReadyWait = 5 * time.Second
-	agentPingEvery = 20 * time.Second
-	agentPongWait  = 5 * time.Second
-	deviceCallWait = 5 * time.Second
-	taskCallWait   = 15 * time.Second
+	agentPath       = "/agent"
+	agentReadyWait  = 5 * time.Second
+	agentPingEvery  = 20 * time.Second
+	agentPongWait   = 5 * time.Second
+	deviceCallWait  = 5 * time.Second
+	taskCallWait    = 15 * time.Second
+	desktopCallWait = 8 * time.Second
 )
 
 var (
@@ -114,7 +115,7 @@ func (a *agentRelay) accept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.CloseNow()
-	conn.SetReadLimit(64 << 10)
+	conn.SetReadLimit(512 << 10)
 
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
@@ -204,8 +205,11 @@ func (a *agentRelay) call(ctx context.Context, tool string, args any) (json.RawM
 		return nil, errDeviceBusy
 	}
 	timeout := deviceCallWait
-	if tool == runTaskTool {
+	switch tool {
+	case runTaskTool:
 		timeout = taskCallWait
+	case desktopSnapshotTool, desktopClickTool:
+		timeout = desktopCallWait
 	}
 	call := &deviceCall{
 		id:       rand.Text(),
@@ -250,7 +254,7 @@ func (s *agentSession) exchange(call *deviceCall) (json.RawMessage, error) {
 		select {
 		case reply := <-call.reply:
 			result, err := reply.payload()
-			if err == errDeviceResult && call.tool == runTaskTool {
+			if err == errDeviceResult && isDeviceAction(call.tool) {
 				return nil, errUnknownResult
 			}
 			return result, err
@@ -258,7 +262,7 @@ func (s *agentSession) exchange(call *deviceCall) (json.RawMessage, error) {
 		}
 	}
 	// A write error can occur after the Mac received the frame.
-	if call.tool == runTaskTool {
+	if isDeviceAction(call.tool) {
 		return nil, errUnknownResult
 	}
 	if s.ctx.Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -276,7 +280,10 @@ func (message agentMessage) payload() (json.RawMessage, error) {
 		case "CALL_EXPIRED", "INVALID_ARGUMENTS", "UNSUPPORTED_TOOL", "DEVICE_BUSY",
 			"WORKSPACE_DISABLED", "INVALID_PATH", "PATH_NOT_FOUND", "PATH_SYMLINK", "PATH_CHANGED",
 			"NOT_DIRECTORY", "NOT_REGULAR_FILE", "FILE_TOO_LARGE", "INVALID_UTF8", "FILE_ACCESS_DENIED", "FILE_IO_ERROR",
-			"TASK_DISABLED", "TASK_NOT_FOUND", "TASK_START_FAILED":
+			"TASK_DISABLED", "TASK_NOT_FOUND", "TASK_START_FAILED",
+			"DESKTOP_DISABLED", "DESKTOP_HELPER_FAILED", "DESKTOP_SESSION_INACTIVE",
+			"SCREEN_PERMISSION_DENIED", "ACCESSIBILITY_PERMISSION_DENIED", "WINDOW_UNAVAILABLE", "WINDOW_CHANGED",
+			"SCREEN_CAPTURE_FAILED", "INVALID_SNAPSHOT", "CONTROL_UNAVAILABLE", "OUTCOME_UNKNOWN":
 			return nil, errors.New(message.Error.Code)
 		}
 	}

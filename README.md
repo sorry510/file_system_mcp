@@ -28,6 +28,10 @@ npx --yes . remote --env-file "$HOME/.config/personal-mac-mcp/remote.env"
 
 在 Mac 的配置文件中用 `MAC_MCP_WORKSPACE` 指定一个绝对目录，启用 `read_file` 和 `list_files`。需要短任务时，再用 `MAC_MCP_TASK_FILE` 指向本机的预设 JSON，启用 `run_task`。 [Stage 3 配置和联调](doc/stages/stage-03-development-tools.md)
 
+## 单窗口操作
+
+在 Mac 编译 Swift 辅助程序并选择一个前台窗口后，`remote` 可以提供截图和控件点击。 [Stage 4 编译、权限和配置](doc/stages/stage-04-desktop-control.md)
+
 ## 本地打包与联调
 
 ```sh

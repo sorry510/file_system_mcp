@@ -33,7 +33,7 @@ npm ci
 | 网关 → Mac | `call` | `id`（非空字符串，最多 128 字符）、`tool`、`args`、`expires_at` |
 | Mac → 网关 | `result` | 同一 `id`，附成功数据 `result` 或失败原因 `error.code` |
 
-`mac_ping` 的 `args` 是空对象。成功结果包含 `status`（值为 `ok`）、`platform` 和 `marker`（UUID）。Stage 3 的文件和任务工具沿用同一消息格式。网关与 CLI 单条接收消息上限均为 64 KiB。 [文件和任务工具](stage-03-development-tools.md)
+`mac_ping` 的 `args` 是空对象。成功结果包含 `status`（值为 `ok`）、`platform` 和 `marker`（UUID）。后续工具沿用同一消息格式。CLI 接收网关请求的上限为 64 KiB。Stage 4 起网关接收设备消息的上限为 512 KiB，以容纳截图结果。 [文件和任务工具](stage-03-development-tools.md) · [单窗口工具](stage-04-desktop-control.md)
 
 ## 断线与超时处理
 

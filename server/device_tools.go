@@ -84,6 +84,7 @@ func addAgentTools(server *mcp.Server, agent *agentRelay) {
 		},
 	}
 	addAgentTool(server, agent, task, validTaskResult)
+	addDesktopTools(server, agent)
 }
 
 func deviceTool(name, description, parameter string, readOnly bool) *mcp.Tool {
@@ -115,7 +116,7 @@ func addAgentTool[Args, Result any](server *mcp.Server, agent *agentRelay, tool 
 			return nil, result, err
 		}
 		if err := json.Unmarshal(response, &result); err != nil || !valid(args, result) {
-			if tool.Name == runTaskTool {
+			if isDeviceAction(tool.Name) {
 				return nil, result, errUnknownResult
 			}
 			return nil, result, errDeviceResult

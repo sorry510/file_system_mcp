@@ -270,6 +270,7 @@ func TestMacCLIThroughGateway(t *testing.T) {
 	waitForCLIPing(t, ctx, session, first)
 	requireToolError(t, callDeviceTool(ctx, session, readFileTool, map[string]any{"path": "notes.txt"}), "WORKSPACE_DISABLED")
 	requireToolError(t, callDeviceTool(ctx, session, runTaskTool, map[string]any{"name": "check"}), "TASK_DISABLED")
+	requireToolError(t, callDeviceTool(ctx, session, desktopSnapshotTool, nil), "DESKTOP_DISABLED")
 	select {
 	case conn := <-g.agentConnections:
 		_ = conn.Close()
@@ -326,6 +327,7 @@ func (g gatewayFixture) startCLI(t *testing.T, ctx context.Context, node, certif
 		"MAC_MCP_URL="+g.agentURL(), "MAC_MCP_DEVICE_KEY="+testDeviceKey,
 		"NODE_EXTRA_CA_CERTS="+certificate,
 		"MAC_MCP_WORKSPACE=", "MAC_MCP_TASK_FILE=",
+		"MAC_MCP_DESKTOP_HELPER=", "MAC_MCP_DESKTOP_BUNDLE_ID=", "MAC_MCP_DESKTOP_WINDOW_TITLE=",
 	)
 	cmd.Env = append(cmd.Env, settings...)
 	var stderr bytes.Buffer
