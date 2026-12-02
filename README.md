@@ -24,6 +24,10 @@ npx --yes . remote --env-file "$HOME/.config/personal-mac-mcp/remote.env"
 
 `--env-file` 指向你保存的配置。也可以直接设置这两个环境变量，环境变量优先。使用 `openssl rand -hex 32` 生成设备密钥，并在网关和 Mac 的受保护配置中保存同一个值。
 
+## 文件和预设任务
+
+在 Mac 的配置文件中用 `MAC_MCP_WORKSPACE` 指定一个绝对目录，启用 `read_file` 和 `list_files`。需要短任务时，再用 `MAC_MCP_TASK_FILE` 指向本机的预设 JSON，启用 `run_task`。 [Stage 3 配置和联调](doc/stages/stage-03-development-tools.md)
+
 ## 本地打包与联调
 
 ```sh
@@ -36,4 +40,4 @@ CLI 测试用 OpenSSL 生成临时证书，在回环地址启动 WSS 测试网�
 
 ## Go 网关
 
-从源码仓库的 `server/` 编译和启动一个 Go 进程，提供内置 OAuth 和 MCP `server_ping`。配置 `MAC_MCP_DEVICE_KEY` 后，同一程序接收 `/agent` 连接并提供 `mac_ping`。 [网关启动](doc/stages/stage-01-mcp-ingress.md) · [设备配置](doc/stages/stage-02-agent-websocket.md) · [整体方案](doc/README.md)
+从源码仓库的 `server/` 编译和启动一个 Go 进程，提供内置 OAuth 和 MCP `server_ping`。配置 `MAC_MCP_DEVICE_KEY` 后，同一程序接收 `/agent` 连接并提供 Mac 工具。 [网关启动](doc/stages/stage-01-mcp-ingress.md) · [设备配置](doc/stages/stage-02-agent-websocket.md) · [整体方案](doc/README.md)

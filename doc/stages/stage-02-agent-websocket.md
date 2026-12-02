@@ -33,7 +33,7 @@ npm ci
 | 网关 → Mac | `call` | `id`（非空字符串，最多 128 字符）、`tool`、`args`、`expires_at` |
 | Mac → 网关 | `result` | 同一 `id`，附成功数据 `result` 或失败原因 `error.code` |
 
-`mac_ping` 的 `args` 是空对象。成功结果包含 `status`（值为 `ok`）、`platform` 和 `marker`（UUID）。CLI 单条接收消息上限为 64 KiB，网关在本阶段接收设备消息上限为 4 KiB。
+`mac_ping` 的 `args` 是空对象。成功结果包含 `status`（值为 `ok`）、`platform` 和 `marker`（UUID）。Stage 3 的文件和任务工具沿用同一消息格式。网关与 CLI 单条接收消息上限均为 64 KiB。 [文件和任务工具](stage-03-development-tools.md)
 
 ## 断线与超时处理
 
@@ -46,7 +46,7 @@ npm ci
 | 匹配当前调用的结果格式错误 | 返回 `INVALID_DEVICE_RESULT` |
 | 回应来自旧连接、已超时或已结束的 ID | 丢弃回应，以免影响下一次调用 |
 
-网页请求中止后，已发出的调用仍保留到设备回应、断线或截止时间。设备重连后只接收新调用。后续 Stage 增加会改变状态的工具时，已发送但没收到确认的操作以 `OUTCOME_UNKNOWN` 表示，用户可以发起新请求查询实际状态。
+网页请求中止后，已发出的调用仍保留到设备回应、断线或截止时间。设备重连后只接收新调用。Stage 3 的任务已发送但没收到确认时以 `OUTCOME_UNKNOWN` 表示，用户可发起新请求查询实际状态。
 
 ## 交付物
 

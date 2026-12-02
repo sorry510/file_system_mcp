@@ -9,7 +9,6 @@ import (
 	"errors"
 	"log"
 	"net/http"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -20,11 +19,11 @@ import (
 
 const (
 	agentPath      = "/agent"
-	macPingTool    = "mac_ping"
 	agentReadyWait = 5 * time.Second
 	agentPingEvery = 20 * time.Second
 	agentPongWait  = 5 * time.Second
 	deviceCallWait = 5 * time.Second
+	taskCallWait   = 15 * time.Second
 )
 
 var (
@@ -32,8 +31,7 @@ var (
 	errDeviceBusy    = errors.New("DEVICE_BUSY")
 	errDeviceTimeout = errors.New("DEVICE_TIMEOUT")
 	errDeviceResult  = errors.New("INVALID_DEVICE_RESULT")
-	markerPattern    = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
-	platformPattern  = regexp.MustCompile(`^[a-z0-9]{1,16}$`)
+	errUnknownResult = errors.New("OUTCOME_UNKNOWN")
 )
 
 type agentRelay struct {
@@ -50,31 +48,27 @@ type agentSession struct {
 
 type deviceCall struct {
 	id       string
+	tool     string
+	args     any
 	deadline time.Time
 	reply    chan agentMessage
 }
 
 type agentRequest struct {
-	Type      string   `json:"type"`
-	ID        string   `json:"id"`
-	Tool      string   `json:"tool"`
-	Args      struct{} `json:"args"`
-	ExpiresAt int64    `json:"expires_at"`
+	Type      string `json:"type"`
+	ID        string `json:"id"`
+	Tool      string `json:"tool"`
+	Args      any    `json:"args"`
+	ExpiresAt int64  `json:"expires_at"`
 }
 
 type agentMessage struct {
-	Type   string         `json:"type"`
-	ID     string         `json:"id"`
-	Result *macPingResult `json:"result,omitempty"`
+	Type   string          `json:"type"`
+	ID     string          `json:"id"`
+	Result json.RawMessage `json:"result,omitempty"`
 	Error  *struct {
 		Code string `json:"code"`
 	} `json:"error,omitempty"`
-}
-
-type macPingResult struct {
-	Status   string `json:"status"`
-	Platform string `json:"platform"`
-	Marker   string `json:"marker"`
 }
 
 func newAgentRelay(configuredKey string, ownerKey []byte) (*agentRelay, error) {
@@ -120,7 +114,7 @@ func (a *agentRelay) accept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.CloseNow()
-	conn.SetReadLimit(4 << 10)
+	conn.SetReadLimit(64 << 10)
 
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
@@ -195,30 +189,36 @@ func keepAgentAlive(ctx context.Context, conn *websocket.Conn) {
 	}
 }
 
-func (a *agentRelay) ping(ctx context.Context) (macPingResult, error) {
+func (a *agentRelay) call(ctx context.Context, tool string, args any) (json.RawMessage, error) {
 	if err := ctx.Err(); err != nil {
-		return macPingResult{}, err
+		return nil, err
 	}
 	a.mu.Lock()
 	session := a.current
 	if session == nil || session.conn == nil || session.ctx.Err() != nil {
 		a.mu.Unlock()
-		return macPingResult{}, errDeviceOffline
+		return nil, errDeviceOffline
 	}
 	if session.pending != nil {
 		a.mu.Unlock()
-		return macPingResult{}, errDeviceBusy
+		return nil, errDeviceBusy
+	}
+	timeout := deviceCallWait
+	if tool == runTaskTool {
+		timeout = taskCallWait
 	}
 	call := &deviceCall{
 		id:       rand.Text(),
-		deadline: time.Now().Add(deviceCallWait),
+		tool:     tool,
+		args:     args,
+		deadline: time.Now().Add(timeout),
 		reply:    make(chan agentMessage, 1),
 	}
 	session.pending = call
 	a.mu.Unlock()
 
 	type outcome struct {
-		result macPingResult
+		result json.RawMessage
 		err    error
 	}
 	finished := make(chan outcome, 1)
@@ -234,38 +234,51 @@ func (a *agentRelay) ping(ctx context.Context) (macPingResult, error) {
 	case outcome := <-finished:
 		return outcome.result, outcome.err
 	case <-ctx.Done():
-		return macPingResult{}, ctx.Err()
+		return nil, ctx.Err()
 	}
 }
 
-func (s *agentSession) exchange(call *deviceCall) (macPingResult, error) {
+func (s *agentSession) exchange(call *deviceCall) (json.RawMessage, error) {
 	ctx, cancel := context.WithDeadline(s.ctx, call.deadline)
 	defer cancel()
+	if s.ctx.Err() != nil {
+		return nil, errDeviceOffline
+	}
 	if err := wsjson.Write(ctx, s.conn, agentRequest{
-		Type: "call", ID: call.id, Tool: macPingTool, ExpiresAt: call.deadline.UnixMilli(),
+		Type: "call", ID: call.id, Tool: call.tool, Args: call.args, ExpiresAt: call.deadline.UnixMilli(),
 	}); err == nil {
 		select {
 		case reply := <-call.reply:
-			return reply.pingResult()
+			result, err := reply.payload()
+			if err == errDeviceResult && call.tool == runTaskTool {
+				return nil, errUnknownResult
+			}
+			return result, err
 		case <-ctx.Done():
 		}
 	}
-	if s.ctx.Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return macPingResult{}, errDeviceTimeout
+	// A write error can occur after the Mac received the frame.
+	if call.tool == runTaskTool {
+		return nil, errUnknownResult
 	}
-	return macPingResult{}, errDeviceOffline
+	if s.ctx.Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return nil, errDeviceTimeout
+	}
+	return nil, errDeviceOffline
 }
 
-func (message agentMessage) pingResult() (macPingResult, error) {
-	if result := message.Result; message.Error == nil && result != nil &&
-		result.Status == "ok" && markerPattern.MatchString(result.Marker) && platformPattern.MatchString(result.Platform) {
-		return *result, nil
+func (message agentMessage) payload() (json.RawMessage, error) {
+	if message.Error == nil && len(message.Result) > 0 {
+		return message.Result, nil
 	}
-	if message.Result == nil && message.Error != nil {
+	if len(message.Result) == 0 && message.Error != nil {
 		switch message.Error.Code {
-		case "CALL_EXPIRED", "INVALID_ARGUMENTS", "UNSUPPORTED_TOOL":
-			return macPingResult{}, errors.New(message.Error.Code)
+		case "CALL_EXPIRED", "INVALID_ARGUMENTS", "UNSUPPORTED_TOOL", "DEVICE_BUSY",
+			"WORKSPACE_DISABLED", "INVALID_PATH", "PATH_NOT_FOUND", "PATH_SYMLINK", "PATH_CHANGED",
+			"NOT_DIRECTORY", "NOT_REGULAR_FILE", "FILE_TOO_LARGE", "INVALID_UTF8", "FILE_ACCESS_DENIED", "FILE_IO_ERROR",
+			"TASK_DISABLED", "TASK_NOT_FOUND", "TASK_START_FAILED":
+			return nil, errors.New(message.Error.Code)
 		}
 	}
-	return macPingResult{}, errDeviceResult
+	return nil, errDeviceResult
 }

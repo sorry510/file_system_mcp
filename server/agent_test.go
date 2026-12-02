@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"net/http"
@@ -64,7 +65,11 @@ type toolOutcome struct {
 }
 
 func callMacPing(ctx context.Context, session *mcp.ClientSession) toolOutcome {
-	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: macPingTool})
+	return callDeviceTool(ctx, session, macPingTool, nil)
+}
+
+func callDeviceTool(ctx context.Context, session *mcp.ClientSession, name string, args map[string]any) toolOutcome {
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
 	return toolOutcome{result, err}
 }
 
@@ -171,11 +176,11 @@ func TestDeviceRelay(t *testing.T) {
 	if err := conn.Ping(ctx); err != nil {
 		t.Fatal(err)
 	}
-	nextRequest := func() agentRequest {
+	nextRequest := func(tool string) agentRequest {
 		t.Helper()
 		select {
 		case request, ok := <-requests:
-			if !ok || request.Type != "call" || request.Tool != macPingTool ||
+			if !ok || request.Type != "call" || request.Tool != tool ||
 				request.ID == "" || request.ExpiresAt <= time.Now().UnixMilli() {
 				t.Fatalf("invalid device request: %+v", request)
 			}
@@ -187,28 +192,45 @@ func TestDeviceRelay(t *testing.T) {
 	}
 	reply := func(id, marker string) {
 		t.Helper()
+		result, err := json.Marshal(macPingResult{Status: "ok", Platform: "darwin", Marker: marker})
+		if err != nil {
+			t.Fatal(err)
+		}
 		if err := wsjson.Write(ctx, conn, agentMessage{
-			Type: "result", ID: id, Result: &macPingResult{Status: "ok", Platform: "darwin", Marker: marker},
+			Type: "result", ID: id, Result: result,
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	initial := startMacPing(ctx, session)
-	request := nextRequest()
+	request := nextRequest(macPingTool)
 	requireToolError(t, callMacPing(ctx, session), "DEVICE_BUSY")
 	reply(request.ID, testMarker)
 	requireMarker(t, <-initial, testMarker)
 
 	bad := startMacPing(ctx, session)
-	reply(nextRequest().ID, "invalid-marker")
+	reply(nextRequest(macPingTool).ID, "invalid-marker")
 	requireToolError(t, <-bad, "INVALID_DEVICE_RESULT")
 
+	badTask := make(chan toolOutcome, 1)
+	go func() {
+		badTask <- callDeviceTool(ctx, session, runTaskTool, map[string]any{"name": "check"})
+	}()
+	if err := wsjson.Write(ctx, conn, agentMessage{
+		Type:   "result",
+		ID:     nextRequest(runTaskTool).ID,
+		Result: json.RawMessage(`{"output":"partial","timed_out":false,"truncated":false}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	requireToolError(t, <-badTask, "OUTCOME_UNKNOWN")
+
 	timedOut := startMacPing(ctx, session)
-	old := nextRequest()
+	old := nextRequest(macPingTool)
 	requireToolError(t, <-timedOut, "DEVICE_TIMEOUT")
 	fresh := startMacPing(ctx, session)
-	next := nextRequest()
+	next := nextRequest(macPingTool)
 	if next.ID == old.ID {
 		t.Fatal("the gateway reused a device request ID")
 	}
@@ -218,7 +240,7 @@ func TestDeviceRelay(t *testing.T) {
 
 	cancelCtx, stopWaiting := context.WithCancel(ctx)
 	waiting := startMacPing(cancelCtx, session)
-	_ = nextRequest()
+	_ = nextRequest(macPingTool)
 	stopWaiting()
 	if outcome := <-waiting; !errors.Is(outcome.err, context.Canceled) {
 		t.Fatalf("canceled request returned %v", outcome.err)
@@ -238,29 +260,16 @@ func TestDeviceRelay(t *testing.T) {
 }
 
 func TestMacCLIThroughGateway(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("Node.js is required for the CLI integration test")
-	}
-	if _, err := os.Stat("../node_modules/ws/package.json"); errors.Is(err, os.ErrNotExist) {
-		t.Skip("run npm ci at the project root for the CLI integration test")
-	} else if err != nil {
-		t.Fatal(err)
-	}
+	g, node, cert := newCLITestGateway(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	g := newTestGateway(t, testDeviceKey)
 	_, session := g.openMCP(t, ctx)
 
-	cert := filepath.Join(t.TempDir(), "gateway.pem")
-	if err := os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{
-		Type: "CERTIFICATE", Bytes: g.server.Certificate().Raw,
-	}), 0600); err != nil {
-		t.Fatal(err)
-	}
 	markers, stop := g.startCLI(t, ctx, node, cert)
 	first := nextCLIMarker(t, ctx, markers)
 	waitForCLIPing(t, ctx, session, first)
+	requireToolError(t, callDeviceTool(ctx, session, readFileTool, map[string]any{"path": "notes.txt"}), "WORKSPACE_DISABLED")
+	requireToolError(t, callDeviceTool(ctx, session, runTaskTool, map[string]any{"name": "check"}), "TASK_DISABLED")
 	select {
 	case conn := <-g.agentConnections:
 		_ = conn.Close()
@@ -284,14 +293,41 @@ func TestMacCLIThroughGateway(t *testing.T) {
 	waitForCLIPing(t, ctx, session, second)
 }
 
-func (g gatewayFixture) startCLI(t *testing.T, ctx context.Context, node, certificate string) (<-chan string, func()) {
+func newCLITestGateway(t *testing.T) (gatewayFixture, string, string) {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for the CLI integration test")
+	}
+	node, err = filepath.Abs(node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat("../node_modules/ws/package.json"); errors.Is(err, os.ErrNotExist) {
+		t.Skip("run npm ci at the project root for the CLI integration test")
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	g := newTestGateway(t, testDeviceKey)
+	cert := filepath.Join(t.TempDir(), "gateway.pem")
+	if err := os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{
+		Type: "CERTIFICATE", Bytes: g.server.Certificate().Raw,
+	}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return g, node, cert
+}
+
+func (g gatewayFixture) startCLI(t *testing.T, ctx context.Context, node, certificate string, settings ...string) (<-chan string, func()) {
 	t.Helper()
 	childCtx, cancel := context.WithCancel(ctx)
 	cmd := exec.CommandContext(childCtx, node, "../bin/cli.js", "remote")
 	cmd.Env = append(cmd.Environ(),
 		"MAC_MCP_URL="+g.agentURL(), "MAC_MCP_DEVICE_KEY="+testDeviceKey,
 		"NODE_EXTRA_CA_CERTS="+certificate,
+		"MAC_MCP_WORKSPACE=", "MAC_MCP_TASK_FILE=",
 	)
+	cmd.Env = append(cmd.Env, settings...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()

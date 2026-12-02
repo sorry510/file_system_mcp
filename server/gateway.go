@@ -58,18 +58,7 @@ func newGateway(issuer *url.URL, ownerKey []byte, client oauthClient, deviceKey 
 	})
 	if agent != nil {
 		mux.HandleFunc("GET "+agentPath, agent.accept)
-		mcp.AddTool(server, &mcp.Tool{
-			Name:        macPingTool,
-			Description: "Check whether the connected Mac is online and return its CLI probe marker.",
-			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
-			InputSchema: map[string]any{"type": "object", "additionalProperties": false},
-			Meta: mcp.Meta{
-				"securitySchemes": []map[string]any{{"type": "oauth2", "scopes": []string{mcpScope}}},
-			},
-		}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, macPingResult, error) {
-			result, err := agent.ping(ctx)
-			return nil, result, err
-		})
+		addAgentTools(server, agent)
 	}
 	transport := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{
 		Stateless:    true,

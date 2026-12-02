@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
+import { loadTask, runTask } from './task.js';
+import { MAX_MESSAGE_BYTES, ToolError } from './tool-protocol.js';
+import { loadWorkspace, workspaceCall } from './workspace.js';
 
 export function readRemoteConfig(env) {
     const url = URL.parse(env.MAC_MCP_URL ?? '');
@@ -13,37 +16,44 @@ export function readRemoteConfig(env) {
         throw new Error('MAC_MCP_DEVICE_KEY must be a valid bearer credential.');
     }
 
-    return { url, deviceKey };
+    return { url, deviceKey, workspacePath: env.MAC_MCP_WORKSPACE, taskFile: env.MAC_MCP_TASK_FILE };
 }
 
 export async function runRemote(config, signal) {
     const probeMarker = randomUUID();
+    const workspace = await loadWorkspace(config.workspacePath);
+    const task = await loadTask(config.taskFile);
+    const calls = createCallResponder({ probeMarker, workspace, task, signal });
     let retryDelay = 1_000;
 
-    while (!signal.aborted) {
-        const wasConnected = await connect(config, probeMarker, signal);
-        if (signal.aborted) return;
-        if (wasConnected) retryDelay = 1_000;
-
-        console.error(`Reconnecting in ${retryDelay / 1_000}s.`);
-        try {
-            await delay(retryDelay, undefined, { signal });
-        } catch (error) {
+    try {
+        while (!signal.aborted) {
+            const wasConnected = await connect(config, probeMarker, calls.respond, signal);
             if (signal.aborted) return;
-            throw error;
+            if (wasConnected) retryDelay = 1_000;
+
+            console.error(`Reconnecting in ${retryDelay / 1_000}s.`);
+            try {
+                await delay(retryDelay, undefined, { signal });
+            } catch (error) {
+                if (signal.aborted) return;
+                throw error;
+            }
+            retryDelay = Math.min(retryDelay * 2, 30_000);
         }
-        retryDelay = Math.min(retryDelay * 2, 30_000);
+    } finally {
+        await calls.waitForIdle();
     }
 }
 
-function connect({ url, deviceKey }, probeMarker, signal) {
+function connect({ url, deviceKey }, probeMarker, respond, signal) {
     return new Promise((resolve, reject) => {
         const socket = new WebSocket(url, {
             headers: { Authorization: `Bearer ${deviceKey}` },
             followRedirects: false,
             rejectUnauthorized: true,
             handshakeTimeout: 10_000,
-            maxPayload: 64 * 1024,
+            maxPayload: MAX_MESSAGE_BYTES,
             perMessageDeflate: false
         });
 
@@ -88,7 +98,7 @@ function connect({ url, deviceKey }, probeMarker, signal) {
         });
         socket.on('pong', () => { waitingForPong = false; });
 
-        socket.on('message', (data, isBinary) => {
+        socket.on('message', async (data, isBinary) => {
             if (signal.aborted || socket.readyState !== WebSocket.OPEN) return;
             if (isBinary) {
                 socket.close(1003, 'JSON text expected');
@@ -103,8 +113,10 @@ function connect({ url, deviceKey }, probeMarker, signal) {
                 return;
             }
 
-            const response = respondToCall(call, probeMarker);
-            if (response) socket.send(JSON.stringify(response));
+            const response = await respond(call);
+            if (response && !signal.aborted && socket.readyState === WebSocket.OPEN) {
+                socket.send(JSON.stringify(response));
+            }
         });
 
         socket.once('close', () => {
@@ -119,27 +131,58 @@ function connect({ url, deviceKey }, probeMarker, signal) {
     });
 }
 
-function respondToCall(call, probeMarker) {
-    if (call?.type !== 'call' || typeof call.id !== 'string' || call.id.length === 0 || call.id.length > 128) {
-        return;
-    }
+const toolArguments = new Map([
+    ['mac_ping', null],
+    ['read_file', 'path'],
+    ['list_files', 'path'],
+    ['run_task', 'name']
+]);
 
-    const envelope = { type: 'result', id: call.id };
-    if (!Number.isSafeInteger(call.expires_at)) {
-        return { ...envelope, error: { code: 'INVALID_ARGUMENTS' } };
-    }
-    if (call.expires_at <= Date.now()) {
-        return { ...envelope, error: { code: 'CALL_EXPIRED' } };
-    }
-    if (call.tool !== 'mac_ping') {
-        return { ...envelope, error: { code: 'UNSUPPORTED_TOOL' } };
-    }
-    if (!call.args || typeof call.args !== 'object' || Array.isArray(call.args) || Object.keys(call.args).length > 0) {
-        return { ...envelope, error: { code: 'INVALID_ARGUMENTS' } };
+function createCallResponder({ probeMarker, workspace, task, signal }) {
+    let pending;
+    async function execute(call) {
+        if (call.tool === 'mac_ping') {
+            return { status: 'ok', platform: process.platform, marker: probeMarker };
+        }
+        if (call.tool === 'run_task') {
+            return runTask(task, call.args.name, call.expires_at, signal);
+        }
+        return workspaceCall(workspace, call.tool, call.args.path, call.expires_at, signal);
     }
 
     return {
-        ...envelope,
-        result: { status: 'ok', platform: process.platform, marker: probeMarker }
+        async respond(call) {
+            if (call?.type !== 'call' || typeof call.id !== 'string' || !call.id || call.id.length > 128) return;
+            const envelope = { type: 'result', id: call.id };
+            const failure = code => ({ ...envelope, error: { code } });
+            if (!Number.isSafeInteger(call.expires_at)) return failure('INVALID_ARGUMENTS');
+            if (call.expires_at <= Date.now() || signal.aborted) return failure('CALL_EXPIRED');
+
+            const argument = toolArguments.get(call.tool);
+            if (argument === undefined) return failure('UNSUPPORTED_TOOL');
+            if (!call.args || typeof call.args !== 'object' || Array.isArray(call.args)) {
+                return failure('INVALID_ARGUMENTS');
+            }
+            const keys = Object.keys(call.args);
+            if (argument === null ? keys.length !== 0 :
+                keys.length !== 1 || keys[0] !== argument || typeof call.args[argument] !== 'string') {
+                return failure('INVALID_ARGUMENTS');
+            }
+            if (pending) return failure('DEVICE_BUSY');
+
+            // One execution slot is shared by the current socket and its replacements.
+            pending = execute(call).then(result => ({ ...envelope, result })).catch(error => {
+                if (error instanceof ToolError) return failure(error.message);
+                return failure(call.tool === 'run_task' ? 'TASK_START_FAILED' : 'FILE_IO_ERROR');
+            });
+            try {
+                return await pending;
+            } finally {
+                pending = undefined;
+            }
+        },
+        async waitForIdle() {
+            await pending;
+        }
     };
 }

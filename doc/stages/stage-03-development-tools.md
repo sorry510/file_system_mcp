@@ -2,29 +2,65 @@
 
 [返回开发方案](../README.md)
 
-Stage 2 通过后，从一份真实存在于 Mac 授权目录里的文件开始。先使文件读取可重复使用。经常需要远程跑测试时，再接一项本机预设的短任务。日常启动仍用 `remote`。
+Stage 3 复用 Stage 2 的 OAuth 和设备通道。Mac 仍用 `remote` 启动，在本机配置一个授权工作区，按需配置一项预设短任务。
 
 ## 工具接口
 
 | 工具 | 范围 | 输出 |
 | --- | --- | --- |
-| `read_file(path)` | 一个本机指定目录内的相对路径，读取有限大小的 UTF-8 文本 | 内容或明确的文件错误 |
-| `list_files(path)` | 需要浏览目录时启用，只列一层 | 相对路径、条目类型和截断状态 |
-| `run_task(name)` | 需要远程跑测试时启用，只接受本机预设的任务名 | 退出码、有限输出和超时状态 |
+| `read_file(path)` | 工作区内的普通 UTF-8 文本，最大 8 KiB | `path` 和 `content` |
+| `list_files(path)` | 只列一层，用 `.` 查看工作区根目录，最多扫描 64 个条目 | `path`、`entries` 和 `truncated` |
+| `run_task(name)` | 只接受本机预设的任务名 | `exit_code`、`output`、`timed_out` 和 `truncated` |
 
-## 实现任务
+## Mac 配置
 
-1. 在网关注册工具和参数结构。Mac 在打开实际目标时校验工作区边界，拒绝越界路径、符号链接、非普通文件和超限内容。对返回内容设置大小上限，文件信息使用工作区相对路径。
-2. 需要短任务时，在 Mac 配置中定义一个可信项目的可执行文件、固定参数、工作目录和超时。调用端传任务名。任务在实际 Mac 账户权限下运行，工作区限制只负责文件工具。限制任务并发、输出大小和运行时间，超时后清理任务进程。 [Desktop Commander 执行安全模型](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/c747342f9d1cc42936ae054bd60959352a7f1f57/SECURITY.md#security-model)
-3. 将运行任务声明为会改变状态的工具，沿用 Stage 1 验证过的账号和确认流程。断线后根据文件或本机任务状态确定结果。时长超过网页端等待能力的任务留到 Stage 6。
+在已有的 `remote.env` 加上所需配置，把以下路径换成 Mac 上的实际绝对路径。
 
-## 交付物
+```dotenv
+MAC_MCP_WORKSPACE=/Users/you/projects/demo
+MAC_MCP_TASK_FILE=/Users/you/.config/personal-mac-mcp/task.json
+```
 
-一份本机授权目录配置及可调用的读取工具。按需附上一项预设短任务及其真实 ChatGPT 调用记录。
+`MAC_MCP_WORKSPACE` 同时启用两个文件工具。调用使用工作区相对路径，最多 512 字节。目录列表可以显示符号链接，但读取和进入链接均会失败。条目数据上限为 16 KiB，达到字节或条目上限时返回 `truncated: true`。
+
+`MAC_MCP_TASK_FILE` 启用一个预设。任务文件定义绝对可执行文件路径、固定参数、绝对工作目录和 1 至 10000 毫秒的超时。以下配置用固定的输出验证通道。
+
+```json
+{
+  "name": "smoke",
+  "executable": "/usr/bin/printf",
+  "args": ["stage3-ready\n"],
+  "cwd": "/Users/you/projects/demo",
+  "timeout_ms": 2000
+}
+```
+
+重新启动 Mac CLI 后，调用 `list_files` 查看 `.`、用 `read_file` 读取其中一份文件，再用 `run_task` 调用 `smoke`。未配置对应选项时，工具返回 `WORKSPACE_DISABLED` 或 `TASK_DISABLED`。
+
+```sh
+npx --yes . remote --env-file "$HOME/.config/personal-mac-mcp/remote.env"
+```
+
+## 执行与断线
+
+网关将文件工具标为只读，将 `run_task` 标为会改变状态。任务使用 Mac 当前账户权限，在预设工作目录直接启动可执行文件，合并收集 stdout 与 stderr 最多 8 KiB。超时清理任务进程组，返回 `timed_out: true` 和 `exit_code: null`。输出截断由 `truncated` 独立表示。文件读取受工作区边界约束，任务的可访问范围由 Mac 账户权限和本机预设决定。 [Desktop Commander 执行安全模型](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/c747342f9d1cc42936ae054bd60959352a7f1f57/SECURITY.md#security-model)
+
+设备同一时间处理一个调用。发出的任务在断线后仍可能执行至完成或超时，网关返回 `OUTCOME_UNKNOWN`。需要先确认本机状态，再发起新任务。重连只接收新的调用。
+
+## 本地联调
+
+从源码根目录运行下列命令。测试通过真实 Go MCP 客户端、TLS 设备通道和 Mac CLI 访问临时工作区。
+
+```sh
+npm ci
+(cd server && go test -v -run TestStage3ThroughGateway)
+```
 
 ## 验收清单
 
+- [x] 本地通过 OAuth、Go 网关和真实 Mac CLI 读取临时工作区文件，返回内容与本机一致。
+- [x] 验证越界路径、符号链接、非普通文件、超限文本和无效 UTF-8 的拒绝结果，以及目录列表的条目上限。
+- [x] 验证预设任务名、退出码、输出截断及超时。未配置工作区和任务时返回相应错误。
+- [x] 确认已开始的任务断线时返回 `OUTCOME_UNKNOWN`，重连后可发起新读取，原任务执行记录只有一次。
 - [ ] ChatGPT 能读取只存在于 Mac 授权目录的文件，结果与本机一致。
-- [ ] 越界路径、符号链接、非普通文件和超限内容得到明确的工具错误。
-- [ ] 启用了任务时，能收到合法任务的退出状态，未配置任务被拒绝，超时和输出截断可区分。
-- [ ] 断开和重连后，可发起新的读取。已送达但结果不明的操作不被自动重放。
+- [ ] 在真实 ChatGPT 中确认预设任务的动作提示、授权和执行结果。

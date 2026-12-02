@@ -10,8 +10,10 @@ Connect to your MCP gateway from this Mac. Press Ctrl+C to disconnect.
 
 MAC_MCP_URL         WSS device endpoint, e.g. wss://mcp.example.com/agent
 MAC_MCP_DEVICE_KEY  Device credential shared with your gateway
+MAC_MCP_WORKSPACE   Optional absolute directory for file tools
+MAC_MCP_TASK_FILE   Optional absolute path to a JSON task preset
 
-Load both settings with --env-file or set them in the environment.`;
+Load settings with --env-file or set them in the environment.`;
 
 async function main() {
     const [command, ...args] = process.argv.slice(2);
