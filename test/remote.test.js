@@ -1,0 +1,138 @@
+import assert from 'node:assert/strict';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:https';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { WebSocketServer } from 'ws';
+
+const cli = fileURLToPath(new URL('../bin/cli.js', import.meta.url));
+const exec = promisify(execFile);
+
+test('the remote CLI authenticates, handles calls, and reconnects over TLS', { timeout: 15_000 }, async (t) => {
+    const temp = mkdtempSync(join(tmpdir(), 'personal-mac-mcp-'));
+    t.after(() => rmSync(temp, { recursive: true, force: true }));
+    const cert = join(temp, 'cert.pem');
+    const key = join(temp, 'key.pem');
+    execFileSync('openssl', [
+        'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+        '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1',
+        '-keyout', key, '-out', cert, '-days', '1'
+    ], { stdio: 'ignore' });
+
+    const deviceKey = 'device-key-for-local-test';
+    const server = createServer({ cert: readFileSync(cert), key: readFileSync(key) });
+    const gateway = new WebSocketServer({
+        server,
+        path: '/agent',
+        verifyClient: ({ req }) => req.headers.authorization === `Bearer ${deviceKey}`
+    });
+    const connected = new EventEmitter();
+    gateway.on('connection', (socket) => {
+        socket.once('message', (data) => connected.emit('ready', socket, JSON.parse(data.toString())));
+    });
+    await once(server.listen(0, '127.0.0.1'), 'listening');
+    t.after(() => {
+        for (const socket of gateway.clients) socket.terminate();
+        gateway.close();
+        return new Promise((resolve) => server.close(resolve));
+    });
+
+    const url = `wss://127.0.0.1:${server.address().port}/agent`;
+    const envFile = join(temp, 'remote.env');
+    writeFileSync(envFile, `MAC_MCP_URL=${url}\nMAC_MCP_DEVICE_KEY=${deviceKey}\n`, { mode: 0o600 });
+    const env = { ...process.env, NODE_EXTRA_CA_CERTS: cert };
+    delete env.MAC_MCP_URL;
+    delete env.MAC_MCP_DEVICE_KEY;
+
+    const firstConnection = once(connected, 'ready', { signal: t.signal });
+    const agent = spawn(process.execPath, [cli, 'remote', '--env-file', envFile], {
+        env,
+        stdio: 'ignore'
+    });
+    const agentExit = once(agent, 'exit');
+    t.after(async () => {
+        agent.kill('SIGTERM');
+        await agentExit;
+    });
+
+    const [first, ready] = await firstConnection;
+    assert.deepEqual(ready, { type: 'ready' });
+
+    const call = {
+        type: 'call',
+        id: 'probe-1',
+        tool: 'mac_ping',
+        args: {},
+        expires_at: Date.now() + 10_000
+    };
+    const initial = await sendCall(first, call);
+    assert.equal(initial.type, 'result');
+    assert.equal(initial.id, call.id);
+    assert.equal(initial.result.status, 'ok');
+    assert.equal(initial.result.platform, process.platform);
+    assert.match(initial.result.marker, /^[0-9a-f-]{36}$/);
+    assert.deepEqual(await sendCall(first, { ...call, id: 'expired', expires_at: 0 }), {
+        type: 'result', id: 'expired', error: { code: 'CALL_EXPIRED' }
+    });
+    assert.deepEqual(await sendCall(first, { ...call, id: 'other', tool: 'unregistered_tool' }), {
+        type: 'result', id: 'other', error: { code: 'UNSUPPORTED_TOOL' }
+    });
+    assert.deepEqual(await sendCall(first, { ...call, id: 'invalid', args: { extra: true } }), {
+        type: 'result', id: 'invalid', error: { code: 'INVALID_ARGUMENTS' }
+    });
+
+    const secondConnection = once(connected, 'ready', { signal: t.signal });
+    first.close(1001);
+    const [second, nextReady] = await secondConnection;
+    assert.deepEqual(nextReady, { type: 'ready' });
+    const next = await sendCall(second, { ...call, id: 'probe-2', expires_at: Date.now() + 5_000 });
+    assert.equal(next.id, 'probe-2');
+    assert.equal(next.result.marker, initial.result.marker);
+
+    const disconnected = once(second, 'close');
+    agent.kill('SIGINT');
+    assert.deepEqual(await agentExit, [0, null]);
+    await disconnected;
+
+    const wrongKey = 'rejected-local-test-key';
+    await assert.rejects(
+        exec(process.execPath, [cli, 'remote'], {
+            env: { ...env, MAC_MCP_URL: url, MAC_MCP_DEVICE_KEY: wrongKey },
+            timeout: 4_000
+        }),
+        (error) => {
+            assert.equal(error.code, 1);
+            assert.match(error.stderr, /gateway rejected the device credential/);
+            assert.ok(!error.stderr.includes(wrongKey));
+            return true;
+        }
+    );
+});
+
+test('the CLI shows remote usage and rejects clear-text WebSocket URLs', async () => {
+    const { stdout } = await exec(process.execPath, [cli, 'remote', '--help']);
+    assert.match(stdout, /personal-mac-mcp remote/);
+    await assert.rejects(
+        exec(process.execPath, [cli, 'remote'], {
+            env: { ...process.env, MAC_MCP_URL: 'ws://127.0.0.1/agent', MAC_MCP_DEVICE_KEY: 'test-key' },
+            timeout: 4_000
+        }),
+        (error) => {
+            assert.equal(error.code, 1);
+            assert.match(error.stderr, /MAC_MCP_URL must be a wss:\/\/ URL/);
+            return true;
+        }
+    );
+});
+
+async function sendCall(socket, call) {
+    const response = once(socket, 'message');
+    socket.send(JSON.stringify(call));
+    const [data] = await response;
+    return JSON.parse(data.toString());
+}
