@@ -32,4 +32,8 @@ npx --yes --package ./personal-mac-mcp-0.1.0.tgz -- personal-mac-mcp remote --he
 npm test
 ```
 
-测试用 OpenSSL 生成临时证书，在回环地址启动 WSS 测试网关。当前 CLI 支持 `mac_ping`。ChatGPT 的 MCP 入口和正式的 `/agent` 服务还需要在服务器端接入。 [设备协议](doc/stages/stage-02-agent-websocket.md) · [整体方案](doc/README.md)
+测试用 OpenSSL 生成临时证书，在回环地址启动 WSS 测试网关。当前 CLI 支持 `mac_ping`，Go 网关的 `/agent` 接入在 Stage 2 实现。 [设备协议](doc/stages/stage-02-agent-websocket.md)
+
+## Go 网关
+
+从源码仓库的 `server/` 编译和启动一个 Go 进程，提供内置 OAuth 和 MCP `server_ping`。域名由部署配置决定。 [网关启动与联调](doc/stages/stage-01-mcp-ingress.md) · [整体方案](doc/README.md)
