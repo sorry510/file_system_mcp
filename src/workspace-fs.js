@@ -41,6 +41,7 @@ export function inside(root, candidate) {
 }
 
 export function checkWritePath(workspace, path) {
+    if (!workspace.writable) throw new ToolError('WORKSPACE_WRITE_DISABLED');
     if (!inside(workspace.root, path) || path === workspace.root) throw new ToolError('WRITE_PATH_DENIED');
     const folded = path.normalize('NFD').toLowerCase();
     if (workspace.protectedPaths.some(protectedPath => inside(protectedPath, folded) || inside(folded, protectedPath))) {

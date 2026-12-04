@@ -26,7 +26,7 @@ Shell 中已设置的同名环境变量优先。使用 `openssl rand -hex 32` �
 
 在 Mac 的配置文件中用 `MAC_MCP_WORKSPACE` 指定一个绝对目录，启用目录、文件读取和图片预览。文件、命令会话和窗口操作每次都在 Mac 的启动终端输入一次性验证码后执行。无交互终端时，这些调用会拒绝。 [工具与授权说明](doc/stages/stage-07-desktop-commander-compatibility.md)
 
-Stage 8 增加批量读取、文件写入、追加、精确编辑、移动和搜索。通过 Mac 的 `MAC_MCP_WRITE_WORKSPACE` 选择可写的项目目录，写入仍需逐次批准。 [Stage 8 文件工具及配置](doc/stages/stage-08-file-operations.md)
+Stage 8 增加批量读取、文件写入、追加、精确编辑、移动和搜索。用 `MAC_MCP_WORKSPACE` 指定具体项目目录即可申请读写。工作区设为全盘、主目录或主目录的上级时，文件工具只允许读取。 [Stage 8 文件工具及配置](doc/stages/stage-08-file-operations.md)
 
 Stage 9 直接在 Mac 本机运行受控系统命令。使用 `start_process` 启动白名单中的工具，可以逐次批准读取新输出、发送输入或终止会话。文件参数沿用已配置的读取工作区。 [Stage 9 命令白名单、审批与 WSS 日志](doc/stages/stage-09-command-sessions.md)
 

@@ -20,7 +20,7 @@ export function readRemoteConfig(env) {
     }
 
     return {
-        url, deviceKey, workspacePath: env.MAC_MCP_WORKSPACE, writablePath: env.MAC_MCP_WRITE_WORKSPACE,
+        url, deviceKey, workspacePath: env.MAC_MCP_WORKSPACE,
         desktop: readDesktopConfig(env)
     };
 }

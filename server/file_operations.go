@@ -164,7 +164,7 @@ func addFileOperations(server *mcp.Server, agent *agentRelay) {
 	validFile := func(path, expected string, size *int) bool {
 		return path == expected && validDevicePath(path, false) && size != nil && *size >= 0 && *size <= maxPagedFileBytes
 	}
-	write := workspaceTool(writeFileTool, "Create, replace, or append to a UTF-8 file in the configured writable workspace. The Mac owner approves each request.", false,
+	write := workspaceTool(writeFileTool, "Create, replace, or append to a UTF-8 file in the configured project workspace after approval in the Mac terminal.", false,
 		[]string{"path", "content"}, map[string]any{"path": path, "content": content, "mode": enumSchema("rewrite", "append"), "origin": origin})
 	addAgentTool(server, agent, write, func(args writeFileArgs, result writeFileResult) bool {
 		mode := args.Mode
@@ -188,7 +188,7 @@ func addFileOperations(server *mcp.Server, agent *agentRelay) {
 		return result.moveFileArgs == args && validDevicePath(result.Source, false) && validDevicePath(result.Destination, false) &&
 			(result.Type == "file" || result.Type == "directory")
 	})
-	create := workspaceTool(createDirectoryTool, "Create a directory and any missing parents in the writable workspace after approval in the Mac terminal.", false,
+	create := workspaceTool(createDirectoryTool, "Create a directory and any missing parents in the configured project workspace after approval in the Mac terminal.", false,
 		[]string{"path"}, map[string]any{"path": path})
 	additive := false
 	create.Annotations.DestructiveHint = &additive

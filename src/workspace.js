@@ -1,7 +1,7 @@
 import { fork } from 'node:child_process';
 import { lstat, realpath } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { userInfo } from 'node:os';
+import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { approveLocally } from './approval.js';
 import { createSearchSessions, searchTools } from './search-sessions.js';
@@ -14,7 +14,7 @@ const workerPath = fileURLToPath(new URL('./workspace-worker.js', import.meta.ur
 const agentPath = fileURLToPath(new URL('../', import.meta.url));
 const workerTime = 5_000;
 
-async function loadDirectory(configuredPath, variable) {
+async function loadWorkspace(configuredPath) {
     if (!configuredPath) return null;
     try {
         if (!isAbsolute(configuredPath)) throw new Error();
@@ -23,19 +23,19 @@ async function loadDirectory(configuredPath, variable) {
         if (!stat.isDirectory()) throw new Error();
         return { root, identity: identityOf(stat) };
     } catch {
-        throw new Error(`${variable} must be an accessible absolute directory.`);
+        throw new Error('MAC_MCP_WORKSPACE must be an accessible absolute directory.');
     }
 }
 
-async function loadWritableWorkspace(path, workspace) {
-    const writable = await loadDirectory(path, 'MAC_MCP_WRITE_WORKSPACE');
-    if (!writable) return null;
-    const home = await realpath(homedir());
-    const fold = value => value.normalize('NFD').toLowerCase();
-    if (!workspace || !inside(workspace.root, writable.root) || inside(fold(writable.root), fold(home))) {
-        throw new Error('MAC_MCP_WRITE_WORKSPACE must select a project directory within MAC_MCP_WORKSPACE, below or outside the home directory.');
+async function canWriteWorkspace(root) {
+    try {
+        const home = await realpath(userInfo().homedir);
+        const fold = value => value.normalize('NFD').toLowerCase();
+        return !inside(fold(root), fold(home));
+    } catch {
+        // Keep reads available if the account's home directory cannot be verified.
+        return false;
     }
-    return writable;
 }
 
 async function managedPaths(config) {
@@ -90,18 +90,16 @@ function requestedPath(workspace, path, allowRoot = false) {
     return join(workspace.root, ...pathParts(path, allowRoot));
 }
 
-function writeRequest(workspace, writable, tool, args) {
-    if (!writable) throw new ToolError('WORKSPACE_WRITE_DISABLED');
+function writeRequest(workspace, tool, args) {
+    if (!workspace.writable) throw new ToolError('WORKSPACE_WRITE_DISABLED');
     const keys = tool === 'move_file' ? ['source', 'destination'] : [tool === 'edit_block' ? 'file_path' : 'path'];
     const details = { tool };
-    const workerArgs = { ...args };
     const paths = {};
     for (const key of keys) {
         const target = requestedPath(workspace, args[key]);
-        checkWritePath(writable, target);
+        checkWritePath(workspace, target);
         details[key] = target;
         paths[key === 'file_path' ? 'path' : key] = args[key];
-        workerArgs[key] = relative(writable.root, target);
     }
     details.sensitive = keys.map(key => details[key]).filter(isSensitivePath);
     if (tool === 'write_file') {
@@ -110,13 +108,15 @@ function writeRequest(workspace, writable, tool, args) {
     }
     if (tool === 'edit_block') details.expectedReplacements = args.expected_replacements ?? 1;
     if (tool === 'move_file') details.mayReplaceDestination = true;
-    return { details, workerArgs, paths };
+    return { details, paths };
 }
 
 export async function createWorkspaceTools(config) {
-    const workspace = await loadDirectory(config.workspacePath, 'MAC_MCP_WORKSPACE');
-    const writable = await loadWritableWorkspace(config.writablePath, workspace);
-    if (writable) writable.protectedPaths = await managedPaths(config);
+    const workspace = await loadWorkspace(config.workspacePath);
+    if (workspace) {
+        workspace.writable = await canWriteWorkspace(workspace.root);
+        if (workspace.writable) workspace.protectedPaths = await managedPaths(config);
+    }
     const searches = createSearchSessions(workspace, runWorker);
     const wait = deadline => Math.min(workerTime, deadline - Date.now());
     return {
@@ -125,9 +125,9 @@ export async function createWorkspaceTools(config) {
             if (!workspace) throw new ToolError('WORKSPACE_DISABLED');
             if (searchTools.has(tool)) return searches.call(tool, args, deadline, signal);
             if (writeTools.has(tool)) {
-                const { details, workerArgs, paths } = writeRequest(workspace, writable, tool, args);
+                const { details, paths } = writeRequest(workspace, tool, args);
                 await approveLocally(details, deadline, signal);
-                const result = await runWorker(writable, tool, workerArgs, wait(deadline), signal);
+                const result = await runWorker(workspace, tool, args, wait(deadline), signal);
                 return { ...paths, ...result };
             }
             if (tool === 'read_multiple_files') {

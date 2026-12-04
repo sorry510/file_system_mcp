@@ -6,18 +6,17 @@
 
 ## Mac 配置
 
-在当前项目的 `.env` 里设置读取范围和可写项目目录。两个值都是 Mac 上已存在的绝对路径。
+在当前项目的 `.env` 里将 `MAC_MCP_WORKSPACE` 设为 Mac 上已存在的项目目录。文件工具共用这一个绝对路径。
 
 ```dotenv
-MAC_MCP_WORKSPACE=/Users/you/projects
-MAC_MCP_WRITE_WORKSPACE=/Users/you/projects/demo
+MAC_MCP_WORKSPACE=/Users/you/projects/demo
 ```
 
 ```sh
 npm start
 ```
 
-上述例子中 `demo/notes.md` 可以申请读写，其他项目的文件只可以申请读取。现有的 `MAC_MCP_WORKSPACE=/` 可以保留，可写目录仍需选到具体项目。没有配置 `MAC_MCP_WRITE_WORKSPACE` 时，写工具返回 `WORKSPACE_WRITE_DISABLED`。可写目录必须位于读工作区内，而且不能是整个主目录或它的上级。程序安装目录和正在使用的配置文件及桌面辅助程序受写入保护。
+上述例子中，工具使用相对路径 `notes.md` 申请读写。工作区设为 `/`、整个主目录或主目录的上级时，文件工具只允许读取，写工具返回 `WORKSPACE_WRITE_DISABLED`。程序安装目录、正在使用的配置文件及桌面辅助程序受写入保护。
 
 ## 文件工具
 

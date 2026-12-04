@@ -20,29 +20,30 @@ func TestStage8FileOperationsThroughGateway(t *testing.T) {
 	defer cancel()
 	_, session := g.openMCP(t, ctx)
 	workspace := t.TempDir()
-	writable := filepath.Join(workspace, "project")
-	if err := os.Mkdir(writable, 0700); err != nil {
+	project := filepath.Join(workspace, "project")
+	if err := os.Mkdir(project, 0700); err != nil {
 		t.Fatal(err)
 	}
+	outside := t.TempDir()
 	const syntheticSecret = "PRIVATE_FIXTURE_FOR_STAGE_8"
-	writeStage3File(t, filepath.Join(workspace, "protected.txt"), "read-only")
-	writeStage3File(t, filepath.Join(writable, ".env"), syntheticSecret)
-	writeStage3File(t, filepath.Join(writable, "notes.txt"), "a\r\na\r\n")
-	jpeg := writeDesktopJPEG(t, filepath.Join(writable, "image.jpg"), 1)
-	if err := os.Symlink(workspace, filepath.Join(writable, "escape")); err != nil {
+	writeStage3File(t, filepath.Join(outside, "protected.txt"), "read-only")
+	writeStage3File(t, filepath.Join(project, ".env"), syntheticSecret)
+	writeStage3File(t, filepath.Join(project, "notes.txt"), "a\r\na\r\n")
+	jpeg := writeDesktopJPEG(t, filepath.Join(project, "image.jpg"), 1)
+	if err := os.Symlink(outside, filepath.Join(project, "escape")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Link(filepath.Join(writable, ".env"), filepath.Join(writable, "alias.txt")); err != nil {
+	if err := os.Link(filepath.Join(project, ".env"), filepath.Join(project, "alias.txt")); err != nil {
 		t.Fatal(err)
 	}
-	first := true
+	var denyNext atomic.Bool
+	denyNext.Store(true)
 	markers, _ := g.startTestCLI(t, ctx, node, cert, func(code string) string {
-		if first {
-			first = false
+		if denyNext.Swap(false) {
 			return ""
 		}
 		return code
-	}, "MAC_MCP_WORKSPACE="+workspace, "MAC_MCP_WRITE_WORKSPACE="+writable)
+	}, "MAC_MCP_WORKSPACE="+workspace)
 	waitForCLIPing(t, ctx, session, nextCLIMarker(t, ctx, markers))
 	call := func(tool string, args map[string]any) toolOutcome { return callDeviceTool(ctx, session, tool, args) }
 	assertFile := func(path, want string) {
@@ -59,7 +60,7 @@ func TestStage8FileOperationsThroughGateway(t *testing.T) {
 	if len(alias.Files) != 1 || alias.Files[0].Error != "PATH_HARDLINK" || alias.Files[0].Content != nil {
 		t.Fatal("a credential hard link was readable")
 	}
-	if err := os.Remove(filepath.Join(writable, "alias.txt")); err != nil {
+	if err := os.Remove(filepath.Join(project, "alias.txt")); err != nil {
 		t.Fatal(err)
 	}
 	approved := call(readMultipleFilesTool, batch)
@@ -79,16 +80,21 @@ func TestStage8FileOperationsThroughGateway(t *testing.T) {
 		t.Fatal("batch did not return the fixture as MCP image content")
 	}
 
-	requireToolError(t, call(writeFileTool, map[string]any{"path": "protected.txt", "content": "different"}), "WRITE_PATH_DENIED")
+	requireToolError(t, call(writeFileTool, map[string]any{"path": "../protected.txt", "content": "different"}), "INVALID_PATH")
 	requireToolError(t, call(writeFileTool, map[string]any{"path": "project/escape/protected.txt", "content": "different"}), "PATH_SYMLINK")
 	requireToolError(t, call(writeFileTool, map[string]any{"path": "project/file.pdf", "content": "not a PDF"}), "UNSUPPORTED_FILE_TYPE")
-	assertFile("protected.txt", "read-only")
-	if err := os.Chmod(filepath.Join(writable, "notes.txt"), 0640); err != nil {
+	if data, err := os.ReadFile(filepath.Join(outside, "protected.txt")); err != nil || string(data) != "read-only" {
+		t.Fatalf("file outside workspace changed or cannot be read: %v", err)
+	}
+	denyNext.Store(true)
+	requireToolError(t, call(writeFileTool, map[string]any{"path": "project/notes.txt", "content": "different"}), "APPROVAL_DENIED")
+	assertFile("project/notes.txt", "a\r\na\r\n")
+	if err := os.Chmod(filepath.Join(project, "notes.txt"), 0640); err != nil {
 		t.Fatal(err)
 	}
 	stage3Result[writeFileResult](t, call(writeFileTool, map[string]any{"path": "project/notes.txt", "content": "new note\r\n"}))
 	assertFile("project/notes.txt", "new note\r\n")
-	if stat, err := os.Stat(filepath.Join(writable, "notes.txt")); err != nil || stat.Mode().Perm() != 0640 {
+	if stat, err := os.Stat(filepath.Join(project, "notes.txt")); err != nil || stat.Mode().Perm() != 0640 {
 		t.Fatal("write_file replaced the original permissions")
 	}
 	created := stage3Result[createDirectoryResult](t, call(createDirectoryTool, map[string]any{"path": "project/new/subdir"}))
@@ -129,7 +135,7 @@ func TestStage8FileOperationsThroughGateway(t *testing.T) {
 	if moved.Type != "directory" {
 		t.Fatal("move_file did not report the directory rename")
 	}
-	if stat, err := os.Stat(filepath.Join(writable, "renamed", "subdir")); err != nil || !stat.IsDir() {
+	if stat, err := os.Stat(filepath.Join(project, "renamed", "subdir")); err != nil || !stat.IsDir() {
 		t.Fatal("move_file did not keep the moved directory tree")
 	}
 }
@@ -157,7 +163,6 @@ func TestStage8SearchThroughGateway(t *testing.T) {
 	marker := nextCLIMarker(t, ctx, markers)
 	waitForCLIPing(t, ctx, session, marker)
 	call := func(tool string, args map[string]any) toolOutcome { return callDeviceTool(ctx, session, tool, args) }
-	requireToolError(t, call(writeFileTool, map[string]any{"path": "report.txt", "content": "different"}), "WORKSPACE_WRITE_DISABLED")
 	requireToolError(t, call(startSearchTool, map[string]any{"path": ".", "pattern": "["}), "INVALID_SEARCH_PATTERN")
 	start := stage3Result[searchState](t, call(startSearchTool, map[string]any{
 		"path": ".", "pattern": "needle", "searchType": "content", "literalSearch": true,

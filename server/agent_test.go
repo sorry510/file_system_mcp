@@ -386,7 +386,7 @@ func (g gatewayFixture) startTestCLI(t *testing.T, ctx context.Context, node, ce
 		"MAC_MCP_URL="+g.agentURL(), "MAC_MCP_DEVICE_KEY="+testDeviceKey,
 		"NODE_EXTRA_CA_CERTS="+certificate,
 		"MAC_MCP_TEST_NODE="+node,
-		"MAC_MCP_WORKSPACE=", "MAC_MCP_WRITE_WORKSPACE=",
+		"MAC_MCP_WORKSPACE=",
 		"MAC_MCP_DESKTOP_HELPER=", "MAC_MCP_DESKTOP_BUNDLE_ID=", "MAC_MCP_DESKTOP_WINDOW_TITLE=",
 	)
 	cmd.Env = append(cmd.Env, settings...)

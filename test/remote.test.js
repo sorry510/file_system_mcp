@@ -3,12 +3,13 @@ import { execFile, execFileSync, spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
-import { tmpdir } from 'node:os';
+import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { WebSocketServer } from 'ws';
+import { createWorkspaceTools } from '../src/workspace.js';
 
 const cli = fileURLToPath(new URL('../bin/cli.js', import.meta.url));
 const exec = promisify(execFile);
@@ -50,7 +51,6 @@ test('the remote CLI authenticates, handles calls, and reconnects over TLS', { t
     writeFileSync(join(writable, 'notes.txt'), 'original');
     writeFileSync(envFile, [
         `MAC_MCP_URL=${url}`, `MAC_MCP_DEVICE_KEY=${deviceKey}`, `MAC_MCP_WORKSPACE=${temp}`,
-        `MAC_MCP_WRITE_WORKSPACE=${writable}`,
         `MAC_MCP_DESKTOP_HELPER=${process.execPath}`,
         'MAC_MCP_DESKTOP_BUNDLE_ID=org.example.mcp-test', 'MAC_MCP_DESKTOP_WINDOW_TITLE=Test', ''
     ].join('\n'), { mode: 0o600 });
@@ -155,6 +155,27 @@ test('the remote CLI authenticates, handles calls, and reconnects over TLS', { t
             return true;
         }
     );
+});
+
+test('a filesystem root or home-level workspace refuses file mutations', async () => {
+    const home = userInfo().homedir;
+    for (const workspacePath of ['/', home, join(home, '..')]) {
+        const workspace = await createWorkspaceTools({ workspacePath });
+        try {
+            for (const [tool, args] of [
+                ['write_file', { path: 'notes.txt', content: 'updated' }],
+                ['edit_block', { file_path: 'notes.txt', old_string: 'old', new_string: 'updated' }],
+                ['move_file', { source: 'notes.txt', destination: 'moved.txt' }],
+                ['create_directory', { path: 'new-directory' }]
+            ]) {
+                await assert.rejects(workspace.call(tool, args, Date.now() + 5_000), {
+                    message: 'WORKSPACE_WRITE_DISABLED'
+                });
+            }
+        } finally {
+            workspace.close();
+        }
+    }
 });
 
 test('the CLI shows remote usage and rejects clear-text WebSocket URLs', async () => {
