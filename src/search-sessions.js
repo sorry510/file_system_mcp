@@ -1,8 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
-import { approveLocally } from './approval.js';
-import { isSensitivePath } from './workspace-privacy.js';
-import { MAX_BATCH_FILES, MAX_SEARCH_PAGE, MAX_SEARCH_WORK_MS, ToolError, pathParts } from './tool-protocol.js';
+import { MAX_BATCH_FILES, MAX_SEARCH_PAGE, MAX_SEARCH_WORK_MS, ToolError } from './tool-protocol.js';
 
 const maxSessions = 4;
 const sessionLifetime = 5 * 60_000;
@@ -51,13 +48,7 @@ export function createSearchSessions(workspace, runWorker) {
         sessions.delete(session.id);
     }
 
-    async function start(args, deadline, signal) {
-        const path = join(workspace.root, ...pathParts(args.path, true));
-        const { origin: _origin, ...parameters } = args;
-        await approveLocally({
-            tool: 'start_search', ...parameters, path, sensitive: isSensitivePath(path),
-            scope: 'Search this exact file or scan eligible entries in this directory.'
-        }, deadline, signal);
+    async function start(args, signal) {
         if (sessions.size >= maxSessions) throw new ToolError('SEARCH_SESSION_LIMIT');
 
         const controller = new AbortController();
@@ -94,32 +85,21 @@ export function createSearchSessions(workspace, runWorker) {
 
     return {
         async call(tool, args, deadline, signal) {
-            if (tool === 'start_search') return start(args, deadline, signal);
+            if (deadline <= Date.now() || signal.aborted) throw new ToolError('CALL_EXPIRED');
+            if (tool === 'start_search') return start(args, signal);
             if (tool === 'list_searches') {
-                const searches = [...sessions.values()].map(searchState);
-                await approveLocally({ tool, paths: searches.map(item => join(workspace.root, item.path)) }, deadline, signal);
-                return { searches };
+                return { searches: [...sessions.values()].map(searchState) };
             }
             const session = sessions.get(args.sessionId);
             if (!session) throw new ToolError('SEARCH_NOT_FOUND');
-            const path = join(workspace.root, session.path);
             if (tool === 'stop_search') {
-                await approveLocally({ tool, path, sessionId: session.id }, deadline, signal);
-                if (sessions.get(session.id) !== session) throw new ToolError('SEARCH_NOT_FOUND');
                 if (!session.outcome) {
                     session.outcome = 'stopped';
                     session.controller.abort();
                 }
                 return searchState(session);
             }
-            const page = searchPage(session, args);
-            const files = [...new Set(page.results.map(hit => join(workspace.root, hit.file)))];
-            await approveLocally({
-                tool, path, sessionId: session.id, files, sensitive: files.filter(isSensitivePath),
-                offset: args.offset ?? 0, returned: page.returnedCount
-            }, deadline, signal);
-            if (sessions.get(session.id) !== session) throw new ToolError('SEARCH_NOT_FOUND');
-            return page;
+            return searchPage(session, args);
         },
         close() { for (const session of sessions.values()) forget(session); }
     };

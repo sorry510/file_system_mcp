@@ -4,7 +4,7 @@
 
 Stage 3 复用 Stage 2 的 OAuth 和设备通道。Mac 在本机配置一个授权工作区。Stage 9 的 [Mac 本机命令会话](stage-09-command-sessions.md) 替代了早期的预设任务。
 
-从 Stage 7 开始，文件调用每次都要在 Mac 终端授权。文本分页、图片预览、目录树和文件属性见 [Stage 7 工具和授权](stage-07-desktop-commander-compatibility.md)。
+文件调用按 Mac 配置的工作区执行。文本分页、图片预览、目录树和文件属性见 [Stage 7 文件工具](stage-07-desktop-commander-compatibility.md)。
 
 ## 工具接口
 

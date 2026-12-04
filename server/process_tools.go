@@ -71,7 +71,7 @@ func addProcessTools(server *mcp.Server, agent *agentRelay) {
 	pid := integerSchema(1, maxProcessPID)
 	wait := integerSchema(0, 10000)
 	start := workspaceTool(startProcessTool,
-		"Start an approved native macOS utility. Allowed commands include uname, sw_vers, uptime, date, pwd, ls, head, tail, wc, cat and sleep, with restricted arguments. File arguments are relative to the configured Mac workspace. timeout_ms only waits for initial activity.", false,
+		"Start a native macOS utility from the allowlist. Allowed commands include uname, sw_vers, uptime, date, pwd, ls, head, tail, wc, cat and sleep, with restricted arguments. File arguments are relative to the configured Mac workspace. timeout_ms only waits for initial activity.", false,
 		[]string{"command"}, map[string]any{
 			"command": stringSchema(1, maxContentBytes), "timeout_ms": wait,
 			"verbose_timing": boolean, "origin": enumSchema("ui", "llm"),
@@ -80,7 +80,7 @@ func addProcessTools(server *mcp.Server, agent *agentRelay) {
 		return validProcessState(result)
 	})
 	read := workspaceTool(readProcessTool,
-		"Read one approved page of terminal output. Offset 0 continues from the previous read, positive offsets address lines, negative offsets read the tail. Use next_cursor to resume by byte position.", true,
+		"Read one page of terminal output. Offset 0 continues from the previous read, positive offsets address lines, negative offsets read the tail. Use next_cursor to resume by byte position.", true,
 		[]string{"pid"}, map[string]any{
 			"pid": pid, "timeout_ms": wait, "offset": integerSchema(-maxProcessPID, maxProcessPID),
 			"length": integerSchema(1, 1000), "cursor": map[string]any{"type": "integer", "minimum": 0, "maximum": int64(maxProcessCursor)},
@@ -94,20 +94,20 @@ func addProcessTools(server *mcp.Server, agent *agentRelay) {
 			result.Truncated != nil && result.HasMore != nil && *result.HasMore == (*result.NextCursor < *result.OutputBytes)
 	})
 	interact := workspaceTool(interactProcessTool,
-		"After local approval, send text or EOF to a cat session with no file argument, or send Ctrl+C to an active command session. Read resulting text with read_process_output.", false,
+		"Send text or EOF to a cat session with no file argument, or send Ctrl+C to an active command session. Read resulting text with read_process_output.", false,
 		[]string{"pid", "input"}, map[string]any{
 			"pid": pid, "input": stringSchema(0, maxContentBytes), "timeout_ms": wait, "wait_for_prompt": boolean, "verbose_timing": boolean,
 		})
 	addAgentTool(server, agent, interact, func(args interactProcessArgs, result processState) bool {
 		return result.PID == args.PID && validProcessState(result)
 	})
-	stop := workspaceTool(stopProcessTool, "Terminate the process group belonging to a tracked Mac command session after local approval.", false,
+	stop := workspaceTool(stopProcessTool, "Terminate the process group belonging to a tracked Mac command session.", false,
 		[]string{"pid"}, map[string]any{"pid": pid})
 	stop.Annotations.IdempotentHint = true
 	addAgentTool(server, agent, stop, func(args processID, result processState) bool {
 		return result.PID == args.PID && validProcessState(result) && result.Status != "running"
 	})
-	list := workspaceTool(listProcessesTool, "List the authorized Mac connection's command sessions after local approval.", true,
+	list := workspaceTool(listProcessesTool, "List the current Mac connection's command sessions.", true,
 		[]string{}, map[string]any{})
 	addAgentTool(server, agent, list, func(_ struct{}, result processList) bool {
 		if result.Sessions == nil || len(result.Sessions) > 4 {

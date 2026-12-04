@@ -110,11 +110,11 @@ func addWorkspaceUI(server *mcp.Server, agent *agentRelay, origin string) {
 		})
 	}
 	addWorkspaceUITool(server, agent, pageTool(workspaceDirectoryTool,
-		"Load one page of a Mac folder after local approval.", maxDirectoryScanEntries), "Directory loaded.", validWorkspaceDirectory)
+		"Load one page of a Mac workspace folder.", maxDirectoryScanEntries), "Directory loaded.", validWorkspaceDirectory)
 	addWorkspaceUITool(server, agent, pageTool(workspacePreviewTool,
-		"Preview an approved Mac file in the workspace panel.", maxPagedFileBytes), "File preview loaded.", validWorkspacePreview)
+		"Preview a Mac file in the workspace panel.", maxPagedFileBytes), "File preview loaded.", validWorkspacePreview)
 	addWorkspaceUITool(server, agent, workspaceTool(workspaceSaveTool,
-		"Save an existing Markdown file after one-time approval in the Mac terminal, if its revision still matches.",
+		"Save an existing workspace Markdown file if its revision still matches.",
 		false, []string{"path", "content", "revision"}, map[string]any{
 			"path": stringSchema(1, maxPathBytes), "content": stringSchema(0, maxContentBytes),
 			"revision": workspaceRevisionSchema(),

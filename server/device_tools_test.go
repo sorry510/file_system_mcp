@@ -57,22 +57,7 @@ func TestStage3ThroughGateway(t *testing.T) {
 		writeStage3File(t, filepath.Join(workspace, "many", fmt.Sprintf("%03d.txt", i)), "")
 	}
 
-	var usedCode string
-	approvalCount := 0
-	markers, _ := g.startTestCLI(t, ctx, node, cert, func(code string) string {
-		approvalCount++
-		switch approvalCount {
-		case 1:
-			return ""
-		case 2:
-			usedCode = code
-			return code
-		case 3:
-			return usedCode
-		default:
-			return code
-		}
-	}, "MAC_MCP_WORKSPACE="+workspace)
+	markers, _ := g.startCLI(t, ctx, node, cert, "MAC_MCP_WORKSPACE="+workspace)
 	marker := nextCLIMarker(t, ctx, markers)
 	waitForCLIPing(t, ctx, session, marker)
 	call := func(tool, key, value string) toolOutcome {
@@ -93,12 +78,10 @@ func TestStage3ThroughGateway(t *testing.T) {
 		t.Fatalf("unexpected tool annotations: %v", toolModes)
 	}
 
-	requireToolError(t, call(readFileTool, "path", notePath), "APPROVAL_DENIED")
 	result := stage3Result[readFileResult](t, call(readFileTool, "path", notePath))
 	if result.Path != notePath || result.Content == nil || *result.Content != note {
 		t.Fatalf("the note did not match its Mac fixture: %#v", result)
 	}
-	requireToolError(t, call(readFileTool, "path", notePath), "APPROVAL_DENIED")
 
 	for _, page := range []struct {
 		offset, length int

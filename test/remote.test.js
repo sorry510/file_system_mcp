@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
@@ -50,9 +50,7 @@ test('the remote CLI authenticates, handles calls, and reconnects over TLS', { t
     writeFileSync(join(temp, 'private.txt'), 'synthetic private content');
     writeFileSync(join(writable, 'notes.txt'), 'original');
     writeFileSync(envFile, [
-        `MAC_MCP_URL=${url}`, `MAC_MCP_DEVICE_KEY=${deviceKey}`, `MAC_MCP_WORKSPACE=${temp}`,
-        `MAC_MCP_DESKTOP_HELPER=${process.execPath}`,
-        'MAC_MCP_DESKTOP_BUNDLE_ID=org.example.mcp-test', 'MAC_MCP_DESKTOP_WINDOW_TITLE=Test', ''
+        `MAC_MCP_URL=${url}`, `MAC_MCP_DEVICE_KEY=${deviceKey}`, `MAC_MCP_WORKSPACE=${temp}`, ''
     ].join('\n'), { mode: 0o600 });
     const env = { ...process.env, NODE_EXTRA_CA_CERTS: cert };
     for (const key of Object.keys(env)) {
@@ -71,7 +69,7 @@ test('the remote CLI authenticates, handles calls, and reconnects over TLS', { t
     });
 
     const [first, ready] = await firstConnection;
-    assert.deepEqual(ready, { type: 'ready', local_approval: true, native_commands: true });
+    assert.deepEqual(ready, { type: 'ready', tool_protocol_version: 2, native_commands: true });
 
     const call = {
         type: 'call',
@@ -95,47 +93,28 @@ test('the remote CLI authenticates, handles calls, and reconnects over TLS', { t
     assert.deepEqual(await sendCall(first, { ...call, id: 'invalid', args: { extra: true } }), {
         type: 'result', id: 'invalid', error: { code: 'INVALID_ARGUMENTS' }
     });
-    for (const [tool, args] of [
-        ['list_files', { path: '.' }],
-        ['list_directory', { path: '.', depth: 2 }],
-        ['get_file_info', { path: 'private.txt' }],
-        ['read_file', { path: 'private.txt' }],
-        ['workspace_file_preview', { path: 'private.txt' }],
-        ['workspace_directory_page', { path: '.' }],
-        ['workspace_save_markdown', { path: 'writable/notes.md', content: 'different', revision: '0'.repeat(64) }],
-        ['read_multiple_files', { paths: ['private.txt', 'writable/notes.txt'] }],
-        ['write_file', { path: 'writable/notes.txt', content: 'different' }],
-        ['write_file', { path: 'writable/notes.txt', content: 'append', mode: 'append' }],
-        ['edit_block', { file_path: 'writable/notes.txt', old_string: 'original', new_string: 'different' }],
-        ['move_file', { source: 'writable/notes.txt', destination: 'writable/moved.txt' }],
-        ['create_directory', { path: 'writable/new-dir' }],
-        ['start_search', { path: '.', pattern: 'private', searchType: 'content' }],
-        ['list_searches', {}],
-        ['start_process', { command: 'uname -s' }],
-        ['list_sessions', {}],
-        ['desktop_snapshot', {}]
-    ]) {
-        assert.deepEqual(await sendCall(first, { ...call, id: tool, tool, args }), {
-            type: 'result', id: tool, error: { code: 'APPROVAL_REQUIRED' }
-        });
-    }
+    const listed = await sendCall(first, { ...call, id: 'list', tool: 'list_files', args: { path: '.' } });
+    assert.ok(listed.result.entries.some(entry => entry.path === 'private.txt'));
+    const file = await sendCall(first, { ...call, id: 'read', tool: 'read_file', args: { path: 'private.txt' } });
+    assert.equal(file.result.content, 'synthetic private content');
+    const written = await sendCall(first, { ...call, id: 'write', tool: 'write_file', args: {
+        path: 'writable/notes.txt', content: 'updated'
+    } });
+    assert.equal(written.result.path, 'writable/notes.txt');
+    assert.equal(readFileSync(join(writable, 'notes.txt'), 'utf8'), 'updated');
     assert.deepEqual(await sendCall(first, { ...call, id: 'control-file', tool: 'write_file', args: {
         path: 'writable/remote.env', content: ''
     } }), { type: 'result', id: 'control-file', error: { code: 'WRITE_PATH_DENIED' } });
-    assert.deepEqual(await sendCall(first, { ...call, id: 'remote-approval', tool: 'read_multiple_files', args: {
-        paths: ['private.txt'], approval: true
-    } }), { type: 'result', id: 'remote-approval', error: { code: 'INVALID_ARGUMENTS' } });
+    assert.deepEqual(await sendCall(first, { ...call, id: 'workspace-options', tool: 'read_multiple_files', args: {
+        paths: ['private.txt'], extra: true
+    } }), { type: 'result', id: 'workspace-options', error: { code: 'INVALID_ARGUMENTS' } });
     assert.deepEqual(await sendCall(first, { ...call, id: 'host-options', tool: 'start_process', args: {
         command: 'uname -s', shell: 'sh'
     } }), { type: 'result', id: 'host-options', error: { code: 'INVALID_ARGUMENTS' } });
-    assert.equal(readFileSync(join(writable, 'notes.txt'), 'utf8'), 'original');
-    assert.ok(!existsSync(join(writable, 'moved.txt')));
-    assert.ok(!existsSync(join(writable, 'new-dir')));
-
     const secondConnection = once(connected, 'ready', { signal: t.signal });
     first.close(1001);
     const [second, nextReady] = await secondConnection;
-    assert.deepEqual(nextReady, { type: 'ready', local_approval: true, native_commands: true });
+    assert.deepEqual(nextReady, { type: 'ready', tool_protocol_version: 2, native_commands: true });
     const next = await sendCall(second, { ...call, id: 'probe-2', expires_at: Date.now() + 5_000 });
     assert.equal(next.id, 'probe-2');
     assert.equal(next.result.marker, initial.result.marker);

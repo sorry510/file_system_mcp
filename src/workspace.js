@@ -3,11 +3,9 @@ import { lstat, realpath } from 'node:fs/promises';
 import { userInfo } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { approveLocally } from './approval.js';
 import { createSearchSessions, searchTools } from './search-sessions.js';
 import { ToolError, identityOf, pathParts } from './tool-protocol.js';
 import { checkWritePath, inside, isMarkdownPath } from './workspace-fs.js';
-import { isSensitivePath } from './workspace-privacy.js';
 import { writeTools } from './workspace-write.js';
 
 const workerPath = fileURLToPath(new URL('./workspace-worker.js', import.meta.url));
@@ -86,31 +84,17 @@ function runWorker(workspace, tool, args, timeout, signal, searchEvent) {
     });
 }
 
-function requestedPath(workspace, path, allowRoot = false) {
-    return join(workspace.root, ...pathParts(path, allowRoot));
-}
-
-function writeRequest(workspace, tool, args) {
+function writePaths(workspace, tool, args) {
     if (!workspace.writable) throw new ToolError('WORKSPACE_WRITE_DISABLED');
     if (tool === 'workspace_save_markdown' && !isMarkdownPath(args.path)) throw new ToolError('UNSUPPORTED_FILE_TYPE');
     const keys = tool === 'move_file' ? ['source', 'destination'] : [tool === 'edit_block' ? 'file_path' : 'path'];
-    const details = { tool };
     const paths = {};
     for (const key of keys) {
-        const target = requestedPath(workspace, args[key]);
+        const target = join(workspace.root, ...pathParts(args[key], false));
         checkWritePath(workspace, target);
-        details[key] = target;
         paths[key === 'file_path' ? 'path' : key] = args[key];
     }
-    details.sensitive = keys.map(key => details[key]).filter(isSensitivePath);
-    if (tool === 'workspace_save_markdown') details.bytes = Buffer.byteLength(args.content);
-    if (tool === 'write_file') {
-        details.mode = args.mode ?? 'rewrite';
-        details.bytes = Buffer.byteLength(args.content);
-    }
-    if (tool === 'edit_block') details.expectedReplacements = args.expected_replacements ?? 1;
-    if (tool === 'move_file') details.mayReplaceDestination = true;
-    return { details, paths };
+    return paths;
 }
 
 export async function createWorkspaceTools(config) {
@@ -127,21 +111,9 @@ export async function createWorkspaceTools(config) {
             if (!workspace) throw new ToolError('WORKSPACE_DISABLED');
             if (searchTools.has(tool)) return searches.call(tool, args, deadline, signal);
             if (writeTools.has(tool)) {
-                const { details, paths } = writeRequest(workspace, tool, args);
-                await approveLocally(details, deadline, signal);
+                const paths = writePaths(workspace, tool, args);
                 const result = await runWorker(workspace, tool, args, wait(deadline), signal);
                 return { ...paths, ...result };
-            }
-            if (tool === 'read_multiple_files') {
-                const paths = [];
-                for (const path of args.paths) {
-                    try { paths.push(requestedPath(workspace, path)); } catch { /* The worker returns the error for this entry. */ }
-                }
-                if (paths.length === 0) return { files: args.paths.map(path => ({ path, error: 'INVALID_PATH' })) };
-                await approveLocally({ tool, paths, sensitive: paths.filter(isSensitivePath) }, deadline, signal);
-            } else {
-                const path = requestedPath(workspace, args.path, tool !== 'read_file' && tool !== 'workspace_file_preview');
-                await approveLocally({ tool, ...args, path, sensitive: isSensitivePath(path) }, deadline, signal);
             }
             return runWorker(workspace, tool, args, wait(deadline), signal);
         },

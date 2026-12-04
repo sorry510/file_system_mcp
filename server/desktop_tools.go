@@ -50,7 +50,7 @@ type desktopClickResult struct {
 
 func addDesktopTools(server *mcp.Server, agent *agentRelay) {
 	snapshot := deviceTool(desktopSnapshotTool,
-		"Capture the Mac owner's permitted frontmost window after one-time approval in the Mac terminal. Returns a short-lived list of clickable controls.", "", true)
+		"Capture the configured frontmost Mac window. Returns a short-lived list of clickable controls.", "", true)
 	addLoggedTool(server, snapshot, func(ctx context.Context, _ *mcp.CallToolRequest, args struct{}) (*mcp.CallToolResult, desktopSnapshotInfo, error) {
 		var frame desktopSnapshot
 		reply, err := agent.call(ctx, desktopSnapshotTool, args)
@@ -73,7 +73,7 @@ func addDesktopTools(server *mcp.Server, agent *agentRelay) {
 	})
 
 	click := deviceTool(desktopClickTool,
-		"Press a control from a recent snapshot after one-time approval in the Mac terminal. Take another snapshot to confirm the outcome.", "", false)
+		"Press a control from a recent snapshot of the configured Mac window. Take another snapshot to confirm the outcome.", "", false)
 	click.InputSchema = map[string]any{
 		"type":                 "object",
 		"additionalProperties": false,

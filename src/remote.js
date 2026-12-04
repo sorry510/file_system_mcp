@@ -59,6 +59,8 @@ export async function runRemote(config, signal) {
     }
 }
 
+const toolProtocolVersion = 2;
+
 function connect({ url, deviceKey }, probeMarker, respond, signal) {
     return new Promise((resolve, reject) => {
         const socket = new WebSocket(url, {
@@ -104,7 +106,7 @@ function connect({ url, deviceKey }, probeMarker, respond, signal) {
 
         socket.once('open', () => {
             wasConnected = true;
-            socket.send(JSON.stringify({ type: 'ready', local_approval: true, native_commands: true }));
+            socket.send(JSON.stringify({ type: 'ready', tool_protocol_version: toolProtocolVersion, native_commands: true }));
             console.log(`Connected to the MCP gateway. Probe marker: ${probeMarker}`);
 
             heartbeat = setInterval(() => {

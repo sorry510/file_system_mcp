@@ -17,15 +17,15 @@ import (
 )
 
 const (
-	agentPath       = "/agent"
-	agentReadyWait  = 5 * time.Second
-	agentPingEvery  = 20 * time.Second
-	agentPongWait   = 5 * time.Second
-	deviceCallWait  = 5 * time.Second
-	processCallWait = 15 * time.Second
-	desktopCallWait = 8 * time.Second
-	approvalWait    = 20 * time.Second
-	maxDeviceArgs   = 60 << 10
+	agentPath           = "/agent"
+	toolProtocolVersion = 2
+	agentReadyWait      = 5 * time.Second
+	agentPingEvery      = 20 * time.Second
+	agentPongWait       = 5 * time.Second
+	deviceCallWait      = 5 * time.Second
+	processCallWait     = 15 * time.Second
+	desktopCallWait     = 8 * time.Second
+	maxDeviceArgs       = 60 << 10
 )
 
 type deviceError string
@@ -48,11 +48,11 @@ type agentRelay struct {
 }
 
 type agentSession struct {
-	conn           *websocket.Conn
-	ctx            context.Context
-	localApproval  bool
-	nativeCommands bool
-	pending        *deviceCall
+	conn                *websocket.Conn
+	ctx                 context.Context
+	toolProtocolVersion int
+	nativeCommands      bool
+	pending             *deviceCall
 }
 
 type deviceCall struct {
@@ -72,13 +72,13 @@ type agentRequest struct {
 }
 
 type agentMessage struct {
-	Type           string           `json:"type"`
-	ID             string           `json:"id"`
-	LocalApproval  bool             `json:"local_approval,omitempty"`
-	NativeCommands bool             `json:"native_commands,omitempty"`
-	Result         json.RawMessage  `json:"result,omitempty"`
-	Log            *agentProcessLog `json:"log,omitempty"`
-	Error          *struct {
+	Type                string           `json:"type"`
+	ID                  string           `json:"id"`
+	ToolProtocolVersion int              `json:"tool_protocol_version,omitempty"`
+	NativeCommands      bool             `json:"native_commands,omitempty"`
+	Result              json.RawMessage  `json:"result,omitempty"`
+	Log                 *agentProcessLog `json:"log,omitempty"`
+	Error               *struct {
 		Code string `json:"code"`
 	} `json:"error,omitempty"`
 }
@@ -139,7 +139,7 @@ func (a *agentRelay) accept(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	session.conn = conn
 	session.ctx = ctx
-	session.localApproval = message.LocalApproval
+	session.toolProtocolVersion = message.ToolProtocolVersion
 	session.nativeCommands = message.NativeCommands
 	a.mu.Unlock()
 
@@ -233,7 +233,7 @@ func (a *agentRelay) call(ctx context.Context, tool string, args any) (json.RawM
 		a.mu.Unlock()
 		return nil, errDeviceOffline
 	}
-	if tool != macPingTool && !session.localApproval {
+	if tool != macPingTool && session.toolProtocolVersion != toolProtocolVersion {
 		a.mu.Unlock()
 		return nil, errAgentUpgrade
 	}
@@ -251,9 +251,6 @@ func (a *agentRelay) call(ctx context.Context, tool string, args any) (json.RawM
 		timeout = processCallWait
 	case desktopSnapshotTool, desktopClickTool:
 		timeout = desktopCallWait
-	}
-	if tool != macPingTool {
-		timeout += approvalWait
 	}
 	call := &deviceCall{
 		id:       callID(ctx),
@@ -322,7 +319,6 @@ func (message agentMessage) payload() (json.RawMessage, error) {
 	if len(message.Result) == 0 && message.Error != nil {
 		switch message.Error.Code {
 		case "CALL_EXPIRED", "INVALID_ARGUMENTS", "UNSUPPORTED_TOOL", "DEVICE_BUSY",
-			"APPROVAL_REQUIRED", "APPROVAL_DENIED", "APPROVAL_TIMEOUT",
 			"WORKSPACE_DISABLED", "INVALID_PATH", "PATH_NOT_FOUND", "PATH_SYMLINK", "PATH_CHANGED",
 			"NOT_DIRECTORY", "NOT_REGULAR_FILE", "DIRECTORY_TOO_LARGE", "FILE_TOO_LARGE", "INVALID_UTF8", "FILE_ACCESS_DENIED", "FILE_IO_ERROR",
 			"WORKSPACE_WRITE_DISABLED", "WRITE_PATH_DENIED", "UNSUPPORTED_FILE_TYPE", "PATH_HARDLINK", "EDIT_CONFLICT", "DESTINATION_EXISTS", "CROSS_DEVICE_MOVE",

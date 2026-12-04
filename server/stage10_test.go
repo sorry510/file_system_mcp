@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -71,13 +70,7 @@ func TestStage10WorkspaceUIThroughGateway(t *testing.T) {
 	for i := 0; i < maxListEntries+2; i++ {
 		writeStage3File(t, filepath.Join(dir, fmt.Sprintf("item-%02d", i)), "")
 	}
-	var denyNext atomic.Bool
-	markers, _ := g.startTestCLI(t, ctx, node, cert, func(code string) string {
-		if denyNext.Swap(false) {
-			return ""
-		}
-		return code
-	}, "MAC_MCP_WORKSPACE="+workspace)
+	markers, _ := g.startCLI(t, ctx, node, cert, "MAC_MCP_WORKSPACE="+workspace)
 	waitForCLIPing(t, ctx, session, nextCLIMarker(t, ctx, markers))
 	call := func(tool string, args map[string]any) toolOutcome { return callDeviceTool(ctx, session, tool, args) }
 
@@ -126,12 +119,10 @@ func TestStage10WorkspaceUIThroughGateway(t *testing.T) {
 			t.Fatalf("the widget did not receive %s", sample.path)
 		}
 	}
-	denyNext.Store(true)
 	sensitive := map[string]any{"path": ".env"}
-	requireToolError(t, call(workspacePreviewTool, sensitive), "APPROVAL_DENIED")
 	secret := workspaceUIResult[workspacePreview](t, call(workspacePreviewTool, sensitive))
 	if secret.Content == nil || *secret.Content != syntheticSecret || secret.Editable {
-		t.Fatal("the approved sensitive file was not confined to a read-only preview")
+		t.Fatal("the sensitive file was not confined to a read-only preview")
 	}
 
 	file := workspaceUIResult[workspacePreview](t, call(workspacePreviewTool, map[string]any{"path": "notes.md"}))
@@ -146,9 +137,6 @@ func TestStage10WorkspaceUIThroughGateway(t *testing.T) {
 			t.Fatalf("the Markdown file does not match, read error %v", err)
 		}
 	}
-	denyNext.Store(true)
-	requireToolError(t, call(workspaceSaveTool, save), "APPROVAL_DENIED")
-	assertMarkdown(initial)
 	saved := workspaceUIResult[workspaceSaveResult](t, call(workspaceSaveTool, save))
 	if saved.Revision == file.Revision || saved.Size == nil || *saved.Size != len(edited) {
 		t.Fatal("saving did not return the new revision")

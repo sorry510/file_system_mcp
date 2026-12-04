@@ -4,7 +4,7 @@
 
 Stage 4 通过现有 OAuth 和 WSS 通道控制一个由 Mac 本机配置的前台窗口。仍用终端命令 `remote` 启停。CLI 在请求截图时启动 Swift 辅助程序。
 
-从 Stage 7 开始，截图与点击各自要在 Mac 终端授权。切回本机 Terminal 输入验证码会更改前台窗口。实际点击需要在保持目标窗口前台的情况下完成授权。 [Stage 7 授权说明](stage-07-desktop-commander-compatibility.md)
+截图与点击只适用于 Mac 配置的目标窗口。发出请求时须保持目标窗口位于前台，点击还需要该窗口的有效快照和控件 ID。 [Stage 7 工具与访问范围](stage-07-desktop-commander-compatibility.md)
 
 ## 工具接口
 

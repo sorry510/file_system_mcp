@@ -36,10 +36,10 @@ type fileInfoResult struct {
 }
 
 func addDirectoryTools(server *mcp.Server, agent *agentRelay) {
-	addAgentTool(server, agent, deviceTool(listFilesTool, "List one workspace directory after one-time approval in the Mac terminal. Use . for the workspace itself.", "path", true),
+	addAgentTool(server, agent, deviceTool(listFilesTool, "List one workspace directory. Use . for the workspace itself.", "path", true),
 		func(args pathArgs, result listFilesResult) bool { return validListResult(args.Path, 1, result) })
 
-	tool := deviceTool(listDirTool, "List a workspace directory recursively after one-time approval in the Mac terminal. Use . for the workspace itself.", "path", true)
+	tool := deviceTool(listDirTool, "List a workspace directory recursively. Use . for the workspace itself.", "path", true)
 	useWorkspaceUI(tool)
 	properties := tool.InputSchema.(map[string]any)["properties"].(map[string]any)
 	properties["depth"] = map[string]any{
@@ -54,7 +54,7 @@ func addDirectoryTools(server *mcp.Server, agent *agentRelay) {
 		return validListResult(args.Path, depth, result)
 	})
 
-	addAgentTool(server, agent, deviceTool(fileInfoTool, "Read file or directory metadata after one-time approval in the Mac terminal.", "path", true),
+	addAgentTool(server, agent, deviceTool(fileInfoTool, "Read file or directory metadata in the Mac workspace.", "path", true),
 		func(args pathArgs, result fileInfoResult) bool {
 			return result.Path == args.Path && validDevicePath(result.Path, true) &&
 				(result.Type == "file" || result.Type == "directory" || result.Type == "other") &&

@@ -45,7 +45,7 @@ func (file filePayload) validText() bool {
 }
 
 func addReadFileTool(server *mcp.Server, agent *agentRelay) {
-	tool := deviceTool(readFileTool, "Read UTF-8 text or preview a PNG, JPEG, GIF, or WebP in the Mac workspace. Waits for one-time approval in the Mac terminal.", "path", true)
+	tool := deviceTool(readFileTool, "Read UTF-8 text or preview a PNG, JPEG, GIF, or WebP in the Mac workspace.", "path", true)
 	useWorkspaceUI(tool)
 	properties := tool.InputSchema.(map[string]any)["properties"].(map[string]any)
 	properties["offset"] = map[string]any{

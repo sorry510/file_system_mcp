@@ -76,7 +76,7 @@ type searchList struct {
 func addSearchTools(server *mcp.Server, agent *agentRelay) {
 	boolean := map[string]any{"type": "boolean"}
 	id := map[string]any{"type": "string", "pattern": markerPattern.String()}
-	start := workspaceTool(startSearchTool, "Search workspace filenames or UTF-8 text after one-time Mac approval. Recursive searches skip credential paths. Fetch approved pages with get_more_search_results.", true,
+	start := workspaceTool(startSearchTool, "Search workspace filenames or UTF-8 text. Recursive searches skip credential paths. Fetch pages with get_more_search_results.", true,
 		[]string{"path", "pattern"}, map[string]any{
 			"path": stringSchema(1, maxPathBytes), "pattern": stringSchema(1, 512),
 			"searchType": enumSchema("files", "content"), "filePattern": stringSchema(0, 512), "ignoreCase": boolean,
@@ -87,12 +87,12 @@ func addSearchTools(server *mcp.Server, agent *agentRelay) {
 	addAgentTool(server, agent, start, func(args startSearchArgs, result searchState) bool {
 		return result.Path == args.Path && validSearchState(result)
 	})
-	page := workspaceTool(getSearchTool, "Read one page of search results after the Mac owner approves the files in that page. Use nextOffset for another page.", true,
+	page := workspaceTool(getSearchTool, "Read one page of search results. Use nextOffset for another page.", true,
 		[]string{"sessionId"}, map[string]any{
 			"sessionId": id, "offset": integerSchema(-maxSearchRows, maxSearchRows), "length": integerSchema(1, maxSearchPage),
 		})
 	addAgentTool(server, agent, page, validSearchPage)
-	stop := workspaceTool(stopSearchTool, "Stop a local workspace search after Mac approval. Its completed hits remain available for approved reads.", false,
+	stop := workspaceTool(stopSearchTool, "Stop a local workspace search. Its completed hits remain available.", false,
 		[]string{"sessionId"}, map[string]any{"sessionId": id})
 	nonDestructive := false
 	stop.Annotations.DestructiveHint = &nonDestructive
@@ -100,7 +100,7 @@ func addSearchTools(server *mcp.Server, agent *agentRelay) {
 	addAgentTool(server, agent, stop, func(args searchID, result searchState) bool {
 		return result.SessionID == args.SessionID && validSearchState(result) && *result.IsComplete
 	})
-	list := workspaceTool(listSearchTool, "List the current Mac connection's search sessions after one-time Mac approval.", true,
+	list := workspaceTool(listSearchTool, "List the current Mac connection's search sessions.", true,
 		[]string{}, map[string]any{})
 	addAgentTool(server, agent, list, func(_ struct{}, result searchList) bool {
 		if result.Searches == nil || len(result.Searches) > maxSearches {

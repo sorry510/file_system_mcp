@@ -61,7 +61,7 @@ func TestDesktopToolsThroughGateway(t *testing.T) {
 	if err := os.WriteFile(helper, []byte("#!"+node+"\n"+desktopFixture), 0700); err != nil {
 		t.Fatal(err)
 	}
-	markers, _ := g.startTestCLI(t, ctx, node, cert, func(code string) string { return code },
+	markers, _ := g.startCLI(t, ctx, node, cert,
 		"MAC_MCP_DESKTOP_HELPER="+helper,
 		"MAC_MCP_DESKTOP_BUNDLE_ID=org.example.stage4",
 		"MAC_MCP_DESKTOP_WINDOW_TITLE=Stage 4 fixture",

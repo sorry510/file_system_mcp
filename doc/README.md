@@ -34,7 +34,7 @@ flowchart LR
 | 内置 OAuth | 网关用服务器配置的一把所有者密钥确认授权。支持 ChatGPT CIMD、授权码与 PKCE S256，令牌绑定到网关的 `/mcp`。 |
 | 网关 `/mcp` | 使用官方 MCP SDK 提供 Streamable HTTP。校验网页访问令牌、工具名称与参数。 |
 | 网关 `/agent` | 检查设备专用密钥，接收一个已认证且就绪的 Mac 连接，关联请求与结果。 |
-| Mac CLI | 校验服务器证书并主动连回。由本机批准访问文件、运行受控系统命令和操作窗口，执行后回传结果。 |
+| Mac CLI | 校验服务器证书并主动连回。在本机配置的范围内访问文件、运行受控系统命令和操作指定窗口。 |
 
 网关在 `server/`，使用 Go 和官方 MCP SDK。OAuth 和 MCP 一起编译、部署和启动。Mac 端沿用 Node.js 的 `remote` CLI。域名通过 `MCP_PUBLIC_ORIGIN` 配置，授权服务器的发行方标识和 MCP 资源地址从同一个值派生。 [Go MCP SDK](https://pkg.go.dev/github.com/modelcontextprotocol/go-sdk/mcp#NewStreamableHTTPHandler) · [ChatGPT OAuth 文档](https://developers.openai.com/plugins/build/auth)
 
@@ -60,9 +60,9 @@ Desktop Commander 参考范围是 `remote` 的命令行体验和设备本地执�
 | [4 单窗口操作](stages/stage-04-desktop-control.md) | Stage 2 本地链路、Mac 屏幕录制与辅助功能权限 | 已授权窗口完成截图、点击、复查 | 截图与点击本地通过，网页端待验收 |
 | [5 个人运行交付](stages/stage-05-operations.md) | Stage 3 的本地日用流程可用 | 按说明启动、停用、撤销、恢复并完成同一日用流程 | 部署材料齐备，本地恢复通过，公网待验收 |
 | [6 版本发布与按需扩展](stages/stage-06-alternatives.md) | 有 npm 发布或新增能力的实际需求 | 通过所选项的验证 | 按需 |
-| [7 本机授权与 Desktop Commander 兼容](stages/stage-07-desktop-commander-compatibility.md) | Stage 5 实际可连通 | 本机授权后读取文本分页或图片、查看目录和文件属性 | 源码已实现，网页版待验收 |
-| [8 文件操作与搜索](stages/stage-08-file-operations.md) | Stage 7 本机授权可用，写入需将工作区设置为具体项目目录 | 在临时工作区验证批量读取、写入、追加、精确编辑、移动和搜索，拒绝授权时无文件副作用 | 源码已实现，网页版待验收 |
+| [7 文件工具与 Desktop Commander 兼容](stages/stage-07-desktop-commander-compatibility.md) | Stage 5 实际可连通 | 读取文本分页或图片、查看目录和文件属性 | 源码已实现，网页版待验收 |
+| [8 文件操作与搜索](stages/stage-08-file-operations.md) | 写入需将工作区设置为具体项目目录 | 在临时工作区验证批量读取、写入、追加、精确编辑、移动、搜索和路径限制 | 源码已实现，网页版待验收 |
 | [9 Mac 本机命令会话](stages/stage-09-command-sessions.md) | Mac CLI 正常连接，文件命令需要配置可读工作区 | 验证本机命令、危险输入拒绝、输出分页、输入、终止、断线清理和 WSS 日志 | 本地端到端通过，网页版待验收 |
-| [10 ChatGPT 网页文件面板](stages/stage-10-workspace-ui.md) | OAuth 和 Mac CLI 链路可用，已配置工作区 | 打开目录、按需预览、编辑 Markdown，并验证读写审批及并发保存冲突 | 本地端到端通过，网页版待验收 |
+| [10 ChatGPT 网页文件面板](stages/stage-10-workspace-ui.md) | OAuth 和 Mac CLI 链路可用，已配置工作区 | 打开目录、按需预览、编辑 Markdown，并验证并发保存冲突 | 本地端到端通过，网页版待验收 |
 
 主线是 **Stage 0 → 1 → 2 → 3 → 5**。Stage 2 完成技术闭环，Stage 3 和 Stage 5 完成个人日用版。Stage 4 通过 Mac 本机配置按需启用，仍用同一个 CLI 启停。Stage 6 包括 Registry 发布和其他扩展。

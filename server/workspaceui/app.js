@@ -24,13 +24,11 @@ const ignoredHTML = new Set(['script', 'style', 'iframe', 'object', 'embed', 'te
 const imageTypes = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
 
 const messages = {
-    APPROVAL_DENIED: '已在 Mac 上拒绝本次操作。',
-    APPROVAL_REQUIRED: '请在 Mac 的交互终端运行 npm start。',
-    APPROVAL_TIMEOUT: 'Mac 审批已超时，可以重新发起本次操作。',
     CALL_EXPIRED: '本次请求已过期。',
-    DEVICE_OFFLINE: 'Mac 未连接。请检查 Mac 端的启动终端。',
+    DEVICE_OFFLINE: 'Mac 未连接。请检查 Mac 客户端是否在运行。',
     DEVICE_BUSY: 'Mac 正在处理另一项操作，请稍后再试。',
     DEVICE_TIMEOUT: 'Mac 响应超时。',
+    AGENT_UPGRADE_REQUIRED: '请更新 Mac 客户端后重新连接。',
     WORKSPACE_DISABLED: 'Mac 尚未配置文件工作区。',
     WORKSPACE_WRITE_DISABLED: '当前工作区只读。',
     WRITE_PATH_DENIED: '此路径受写入保护。',
@@ -104,7 +102,7 @@ async function perform(prompt, work, saving = false) {
     } catch (error) {
         const code = errorCode(error);
         showStatus(saving && (!messages[code] || code === 'HOST_TIMEOUT') ? messages.OUTCOME_UNKNOWN :
-            messages[code] ?? '操作失败，请查看 Mac 终端后重试。', true);
+            messages[code] ?? '操作失败，请查看 Mac 客户端日志后重试。', true);
     } finally {
         busy = false;
         panes.removeAttribute('aria-busy');
@@ -149,7 +147,7 @@ function folderPane(container, path, initial) {
 
     function load() {
         const append = Number.isInteger(page?.next_offset);
-        return perform('请在 Mac 终端批准读取目录。', async () => {
+        return perform('正在读取目录…', async () => {
             try {
                 const args = append ? { path, offset: page.next_offset, revision: page.revision } : { path };
                 render(await callTool('workspace_directory_page', args), append);
@@ -220,7 +218,7 @@ function openTree(result) {
 }
 
 function loadFile(path, enterEditor = false) {
-    return perform('请在 Mac 终端批准读取文件。', async () => {
+    return perform('正在读取文件…', async () => {
         const result = await callTool('workspace_file_preview', { path });
         openFile(result);
         if (enterEditor) {
@@ -425,7 +423,7 @@ editor.addEventListener('keydown', event => {
 actions.save.addEventListener('click', () => {
     const { path, revision } = current;
     const content = draftContent();
-    return perform('请在 Mac 终端批准保存。', async () => {
+    return perform('正在保存…', async () => {
         const result = await callTool('workspace_save_markdown', { path, revision, content });
         Object.assign(current, { content, revision: result.revision, size: result.size });
         return '已保存到 Mac。';
@@ -436,7 +434,7 @@ actions['more-file'].addEventListener('click', () => {
         loadFile(current.path);
         return;
     }
-    return perform('请在 Mac 终端批准读取下一页。', async () => {
+    return perform('正在读取下一页…', async () => {
         const offset = encoder.encode(current.content).length;
         const result = await callTool('workspace_file_preview', { path: current.path, offset, revision: current.revision });
         current.content += result.content;

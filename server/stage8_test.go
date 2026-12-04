@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,14 +35,7 @@ func TestStage8FileOperationsThroughGateway(t *testing.T) {
 	if err := os.Link(filepath.Join(project, ".env"), filepath.Join(project, "alias.txt")); err != nil {
 		t.Fatal(err)
 	}
-	var denyNext atomic.Bool
-	denyNext.Store(true)
-	markers, _ := g.startTestCLI(t, ctx, node, cert, func(code string) string {
-		if denyNext.Swap(false) {
-			return ""
-		}
-		return code
-	}, "MAC_MCP_WORKSPACE="+workspace)
+	markers, _ := g.startCLI(t, ctx, node, cert, "MAC_MCP_WORKSPACE="+workspace)
 	waitForCLIPing(t, ctx, session, nextCLIMarker(t, ctx, markers))
 	call := func(tool string, args map[string]any) toolOutcome { return callDeviceTool(ctx, session, tool, args) }
 	assertFile := func(path, want string) {
@@ -55,7 +47,6 @@ func TestStage8FileOperationsThroughGateway(t *testing.T) {
 	}
 
 	batch := map[string]any{"paths": []string{"project/notes.txt", "project/.env", "project/image.jpg", "missing", "../escape"}}
-	requireToolError(t, call(readMultipleFilesTool, batch), "APPROVAL_DENIED")
 	alias := stage3Result[batchResult](t, call(readMultipleFilesTool, map[string]any{"paths": []string{"project/alias.txt"}}))
 	if len(alias.Files) != 1 || alias.Files[0].Error != "PATH_HARDLINK" || alias.Files[0].Content != nil {
 		t.Fatal("a credential hard link was readable")
@@ -63,15 +54,15 @@ func TestStage8FileOperationsThroughGateway(t *testing.T) {
 	if err := os.Remove(filepath.Join(project, "alias.txt")); err != nil {
 		t.Fatal(err)
 	}
-	approved := call(readMultipleFilesTool, batch)
-	result := stage3Result[batchResult](t, approved)
+	outcome := call(readMultipleFilesTool, batch)
+	result := stage3Result[batchResult](t, outcome)
 	if len(result.Files) != 5 || result.Files[0].Content == nil || *result.Files[0].Content != "a\r\na\r\n" ||
 		result.Files[1].Content == nil || *result.Files[1].Content != syntheticSecret || result.Files[2].MIMEType != "image/jpeg" ||
 		result.Files[3].Error != "PATH_NOT_FOUND" || result.Files[4].Error != "INVALID_PATH" {
-		t.Fatal("an approved batch did not return independent results for each fixture")
+		t.Fatal("the batch did not return independent results for each fixture")
 	}
 	foundImage := false
-	for _, content := range approved.result.Content {
+	for _, content := range outcome.result.Content {
 		if image, ok := content.(*mcp.ImageContent); ok && image.MIMEType == "image/jpeg" && bytes.Equal(image.Data, jpeg) {
 			foundImage = true
 		}
@@ -86,8 +77,6 @@ func TestStage8FileOperationsThroughGateway(t *testing.T) {
 	if data, err := os.ReadFile(filepath.Join(outside, "protected.txt")); err != nil || string(data) != "read-only" {
 		t.Fatalf("file outside workspace changed or cannot be read: %v", err)
 	}
-	denyNext.Store(true)
-	requireToolError(t, call(writeFileTool, map[string]any{"path": "project/notes.txt", "content": "different"}), "APPROVAL_DENIED")
 	assertFile("project/notes.txt", "a\r\na\r\n")
 	if err := os.Chmod(filepath.Join(project, "notes.txt"), 0640); err != nil {
 		t.Fatal(err)
@@ -153,13 +142,7 @@ func TestStage8SearchThroughGateway(t *testing.T) {
 	} {
 		writeStage3File(t, filepath.Join(workspace, name), body)
 	}
-	var denyNext atomic.Bool
-	markers, _ := g.startTestCLI(t, ctx, node, cert, func(code string) string {
-		if denyNext.Swap(false) {
-			return ""
-		}
-		return code
-	}, "MAC_MCP_WORKSPACE="+workspace)
+	markers, _ := g.startCLI(t, ctx, node, cert, "MAC_MCP_WORKSPACE="+workspace)
 	marker := nextCLIMarker(t, ctx, markers)
 	waitForCLIPing(t, ctx, session, marker)
 	call := func(tool string, args map[string]any) toolOutcome { return callDeviceTool(ctx, session, tool, args) }
@@ -172,8 +155,6 @@ func TestStage8SearchThroughGateway(t *testing.T) {
 	if len(state.Searches) != 1 || state.Searches[0].SessionID != start.SessionID {
 		t.Fatal("list_searches did not return the active search")
 	}
-	denyNext.Store(true)
-	requireToolError(t, call(getSearchTool, map[string]any{"sessionId": start.SessionID}), "APPROVAL_DENIED")
 	var page searchPageResult
 	for ctx.Err() == nil {
 		page = stage3Result[searchPageResult](t, call(getSearchTool, map[string]any{"sessionId": start.SessionID, "length": 1}))

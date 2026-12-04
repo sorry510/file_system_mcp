@@ -96,7 +96,7 @@ func workspaceTool(name, description string, readOnly bool, required []string, p
 }
 
 func addBatchReadTool(server *mcp.Server, agent *agentRelay) {
-	tool := workspaceTool(readMultipleFilesTool, "Read up to eight workspace files after the Mac owner approves the listed paths. Returns UTF-8 text, raster image previews, and per-file errors.", true,
+	tool := workspaceTool(readMultipleFilesTool, "Read up to eight workspace files. Returns UTF-8 text, raster image previews, and per-file errors.", true,
 		[]string{"paths"}, map[string]any{"paths": map[string]any{
 			"type": "array", "minItems": 1, "maxItems": maxBatchFiles, "items": stringSchema(1, maxPathBytes),
 		}})
@@ -164,7 +164,7 @@ func addFileOperations(server *mcp.Server, agent *agentRelay) {
 	validFile := func(path, expected string, size *int) bool {
 		return path == expected && validDevicePath(path, false) && size != nil && *size >= 0 && *size <= maxPagedFileBytes
 	}
-	write := workspaceTool(writeFileTool, "Create, replace, or append to a UTF-8 file in the configured project workspace after approval in the Mac terminal.", false,
+	write := workspaceTool(writeFileTool, "Create, replace, or append to a UTF-8 file in the configured project workspace.", false,
 		[]string{"path", "content"}, map[string]any{"path": path, "content": content, "mode": enumSchema("rewrite", "append"), "origin": origin})
 	addAgentTool(server, agent, write, func(args writeFileArgs, result writeFileResult) bool {
 		mode := args.Mode
@@ -173,7 +173,7 @@ func addFileOperations(server *mcp.Server, agent *agentRelay) {
 		}
 		return validFile(result.Path, args.Path, result.Size) && result.Mode == mode
 	})
-	edit := workspaceTool(editBlockTool, "Replace exact text in an approved UTF-8 file when the match count equals expected_replacements (default 1).", false,
+	edit := workspaceTool(editBlockTool, "Replace exact text in a workspace UTF-8 file when the match count equals expected_replacements (default 1).", false,
 		[]string{"file_path", "old_string", "new_string"}, map[string]any{
 			"file_path": path, "old_string": stringSchema(1, maxContentBytes), "new_string": content,
 			"expected_replacements": integerSchema(1, maxEditReplacements), "origin": origin,
@@ -182,13 +182,13 @@ func addFileOperations(server *mcp.Server, agent *agentRelay) {
 		count := max(1, args.Replacements)
 		return validFile(result.Path, args.Path, result.Size) && result.Replacements == count
 	})
-	move := workspaceTool(moveFileTool, "Move or rename a workspace file or directory on the same volume. Approval includes permission to replace an existing destination if the filesystem allows it.", false,
+	move := workspaceTool(moveFileTool, "Move or rename a workspace file or directory on the same volume. This can replace an existing destination if the filesystem allows it.", false,
 		[]string{"source", "destination"}, map[string]any{"source": path, "destination": path})
 	addAgentTool(server, agent, move, func(args moveFileArgs, result moveFileResult) bool {
 		return result.moveFileArgs == args && validDevicePath(result.Source, false) && validDevicePath(result.Destination, false) &&
 			(result.Type == "file" || result.Type == "directory")
 	})
-	create := workspaceTool(createDirectoryTool, "Create a directory and any missing parents in the configured project workspace after approval in the Mac terminal.", false,
+	create := workspaceTool(createDirectoryTool, "Create a directory and any missing parents in the configured project workspace.", false,
 		[]string{"path"}, map[string]any{"path": path})
 	additive := false
 	create.Annotations.DestructiveHint = &additive

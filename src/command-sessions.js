@@ -1,12 +1,9 @@
 import { EventEmitter } from 'node:events';
 import { randomInt } from 'node:crypto';
-import { join } from 'node:path';
-import { approveLocally } from './approval.js';
 import { planMacCommand } from './mac-command-policy.js';
 import { startMacCommand } from './mac-runtime.js';
 import { createProcessOutput } from './process-output.js';
-import { pathParts, ToolError } from './tool-protocol.js';
-import { isSensitivePath } from './workspace-privacy.js';
+import { ToolError } from './tool-protocol.js';
 
 const maxSessions = 4;
 const processLifetime = 30 * 60_000;
@@ -137,13 +134,7 @@ export function createCommandSessions(workspace) {
 
     async function start(args, deadline, signal, log) {
         const plan = planMacCommand(args.command);
-        const details = { tool: 'start_process', command: args.command, executable: plan.executable };
-        if (plan.file || plan.directory) {
-            if (!workspace) throw new ToolError('WORKSPACE_DISABLED');
-            details.path = join(workspace.root, ...pathParts(plan.file ?? plan.directory, !!plan.directory));
-            details.sensitive = isSensitivePath(details.path);
-        }
-        await approveLocally(details, deadline, signal);
+        if ((plan.file || plan.directory) && !workspace) throw new ToolError('WORKSPACE_DISABLED');
         const time = remaining(deadline);
         if (!time || signal.aborted) throw new ToolError('CALL_EXPIRED');
         const startedAt = performance.now();
@@ -191,19 +182,12 @@ export function createCommandSessions(workspace) {
     return {
         async call(tool, args, deadline, signal, log) {
             if (tool === 'start_process') return start(args, deadline, signal, log);
+            if (!remaining(deadline) || signal.aborted) throw new ToolError('CALL_EXPIRED');
             if (tool === 'list_sessions') {
-                await approveLocally({ tool }, deadline, signal);
                 return { sessions: [...sessions.values()].map(stateOf) };
             }
             const session = sessions.get(args.pid);
             if (!session) throw new ToolError('PROCESS_NOT_FOUND');
-            const details = { tool, pid: args.pid };
-            if (tool === 'interact_with_process') details.input = args.input;
-            if (tool === 'read_process_output') Object.assign(details, {
-                offset: args.offset ?? 0, cursor: args.cursor, length: args.length ?? 1000
-            });
-            await approveLocally(details, deadline, signal);
-            if (sessions.get(args.pid) !== session) throw new ToolError('PROCESS_NOT_FOUND');
             const startedAt = performance.now();
             if (tool === 'interact_with_process') {
                 const before = session.output.total;

@@ -10,7 +10,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -53,13 +52,7 @@ func TestStage9MacCommandsThroughGateway(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var denyNext atomic.Bool
-	markers, _ := g.startTestCLI(t, ctx, node, cert, func(code string) string {
-		if denyNext.Swap(false) {
-			return ""
-		}
-		return code
-	}, "MAC_MCP_WORKSPACE="+workspace)
+	markers, _ := g.startCLI(t, ctx, node, cert, "MAC_MCP_WORKSPACE="+workspace)
 	marker := nextCLIMarker(t, ctx, markers)
 	waitForCLIPing(t, ctx, session, marker)
 	call := func(tool string, args map[string]any) toolOutcome { return callDeviceTool(ctx, session, tool, args) }
@@ -84,8 +77,6 @@ func TestStage9MacCommandsThroughGateway(t *testing.T) {
 
 	requireToolError(t, call(startProcessTool, map[string]any{"command": "rm fixture"}), "COMMAND_DENIED")
 	requireToolError(t, call(startProcessTool, map[string]any{"command": "ls outside"}), "PATH_SYMLINK")
-	denyNext.Store(true)
-	requireToolError(t, call(startProcessTool, map[string]any{"command": "uname -s"}), "APPROVAL_DENIED")
 	manages := stage3Result[processList](t, call(listProcessesTool, nil))
 	if len(manages.Sessions) != 0 {
 		t.Fatal("a rejected command created a session")
@@ -102,11 +93,9 @@ func TestStage9MacCommandsThroughGateway(t *testing.T) {
 	if watching.Status != "running" {
 		t.Fatal("tail did not remain active after start_process")
 	}
-	denyNext.Store(true)
-	requireToolError(t, call(readProcessTool, map[string]any{"pid": watching.PID}), "APPROVAL_DENIED")
 	first := readUntil(watching.PID, func(_ processOutput, text string) bool { return strings.Contains(text, outputMarker) })
 	if strings.TrimSpace(first) != outputMarker {
-		t.Fatal("approved output did not contain the scoped log fixture")
+		t.Fatal("output did not contain the scoped log fixture")
 	}
 	file, err := os.OpenFile(logFile, os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
@@ -126,12 +115,10 @@ func TestStage9MacCommandsThroughGateway(t *testing.T) {
 	}
 
 	echo := start("cat")
-	denyNext.Store(true)
-	requireToolError(t, call(interactProcessTool, map[string]any{"pid": echo.PID, "input": "denied-input"}), "APPROVAL_DENIED")
 	stage3Result[processState](t, call(interactProcessTool, map[string]any{"pid": echo.PID, "input": inputMarker}))
 	result := readUntil(echo.PID, func(_ processOutput, text string) bool { return strings.Contains(text, inputMarker) })
 	if strings.TrimSpace(result) != inputMarker {
-		t.Fatal("approved input was not sent as data")
+		t.Fatal("input was not sent as data")
 	}
 	stage3Result[processState](t, call(interactProcessTool, map[string]any{"pid": echo.PID, "input": "\x04", "timeout_ms": 0}))
 	readUntil(echo.PID, func(page processOutput, _ string) bool { return page.Status == "exited" })
