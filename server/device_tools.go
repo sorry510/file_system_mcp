@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"path"
 	"regexp"
 	"strings"
 
@@ -14,6 +13,8 @@ const (
 	macPingTool     = "mac_ping"
 	readFileTool    = "read_file"
 	listFilesTool   = "list_files"
+	listDirTool     = "list_directory"
+	fileInfoTool    = "get_file_info"
 	runTaskTool     = "run_task"
 	maxPathBytes    = 512
 	maxContentBytes = 8 << 10
@@ -39,20 +40,6 @@ type taskArgs struct {
 	Name string `json:"name"`
 }
 
-type readFileResult struct {
-	Path    string  `json:"path"`
-	Content *string `json:"content"`
-}
-
-type listFilesResult struct {
-	Path    string `json:"path"`
-	Entries []struct {
-		Path string `json:"path"`
-		Type string `json:"type"`
-	} `json:"entries"`
-	Truncated *bool `json:"truncated"`
-}
-
 type runTaskResult struct {
 	ExitCode  json.RawMessage `json:"exit_code"`
 	Output    *string         `json:"output"`
@@ -65,14 +52,9 @@ func addAgentTools(server *mcp.Server, agent *agentRelay) {
 		func(_ struct{}, result macPingResult) bool {
 			return result.Status == "ok" && markerPattern.MatchString(result.Marker) && platformPattern.MatchString(result.Platform)
 		})
-	addAgentTool(server, agent, deviceTool(readFileTool, "Read a UTF-8 text file relative to the Mac's configured workspace.", "path", true),
-		func(args pathArgs, result readFileResult) bool {
-			return result.Path == args.Path && validDevicePath(result.Path, false) &&
-				result.Content != nil && len(*result.Content) <= maxContentBytes && !strings.ContainsRune(*result.Content, 0)
-		})
-	addAgentTool(server, agent, deviceTool(listFilesTool, "List one workspace directory. Use . for the workspace itself.", "path", true),
-		validListResult)
-	task := deviceTool(runTaskTool, "Run the Mac owner's configured short task by name. It can change local state.", "name", false)
+	addReadFileTool(server, agent)
+	addDirectoryTools(server, agent)
+	task := deviceTool(runTaskTool, "Run the Mac owner's configured short task by name after one-time approval in the Mac terminal. It can change local state.", "name", false)
 	task.OutputSchema = map[string]any{
 		"type":     "object",
 		"required": []string{"exit_code", "output", "timed_out", "truncated"},
@@ -134,24 +116,6 @@ func validDevicePath(value string, allowRoot bool) bool {
 	}
 	for part := range strings.SplitSeq(value, "/") {
 		if part == "" || part == "." || part == ".." {
-			return false
-		}
-	}
-	return true
-}
-
-func validListResult(args pathArgs, result listFilesResult) bool {
-	if result.Path != args.Path || !validDevicePath(result.Path, true) ||
-		result.Entries == nil || len(result.Entries) > maxListEntries || result.Truncated == nil {
-		return false
-	}
-	for _, entry := range result.Entries {
-		if !validDevicePath(entry.Path, false) || path.Dir(entry.Path) != result.Path {
-			return false
-		}
-		switch entry.Type {
-		case "file", "directory", "symlink", "other":
-		default:
 			return false
 		}
 	}

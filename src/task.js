@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { access, readFile, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { isAbsolute } from 'node:path';
+import { approveLocally } from './approval.js';
 import { MAX_CONTENT_BYTES, ToolError } from './tool-protocol.js';
 
 const taskNamePattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
@@ -31,6 +32,7 @@ export async function loadTask(configuredPath) {
 export async function runTask(task, name, deadline, signal) {
     if (!task) throw new ToolError('TASK_DISABLED');
     if (name !== task.name) throw new ToolError('TASK_NOT_FOUND');
+    await approveLocally({ tool: 'run_task', name, executable: task.executable, cwd: task.cwd }, deadline, signal);
     const timeout = Math.min(task.timeout_ms, deadline - Date.now() - 250);
     if (timeout <= 0 || signal.aborted) throw new ToolError('CALL_EXPIRED');
 

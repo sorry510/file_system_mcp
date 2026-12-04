@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
 import { createDesktop, DESKTOP_CLICK, DESKTOP_SNAPSHOT, readDesktopConfig } from './desktop.js';
 import { loadTask, runTask } from './task.js';
-import { MAX_MESSAGE_BYTES, ToolError } from './tool-protocol.js';
+import { MAX_LIST_DEPTH, MAX_MESSAGE_BYTES, MAX_PAGED_FILE_BYTES, MAX_READ_LINES, ToolError } from './tool-protocol.js';
 import { loadWorkspace, workspaceCall } from './workspace.js';
 
 export function readRemoteConfig(env) {
@@ -28,7 +28,7 @@ export async function runRemote(config, signal) {
     const workspace = await loadWorkspace(config.workspacePath);
     const task = await loadTask(config.taskFile);
     const desktop = createDesktop(config.desktop);
-    const calls = createCallResponder({ probeMarker, workspace, task, desktop, signal });
+    const calls = createCallResponder({ probeMarker, workspace, task, desktop });
     let retryDelay = 1_000;
 
     try {
@@ -68,6 +68,8 @@ function connect({ url, deviceKey }, probeMarker, respond, signal) {
         let handshakeFailure;
         let heartbeat;
         let waitingForPong = false;
+        const connection = new AbortController();
+        const requestSignal = AbortSignal.any([signal, connection.signal]);
 
         const stop = () => socket.terminate();
         signal.addEventListener('abort', stop, { once: true });
@@ -91,7 +93,7 @@ function connect({ url, deviceKey }, probeMarker, respond, signal) {
 
         socket.once('open', () => {
             wasConnected = true;
-            socket.send(JSON.stringify({ type: 'ready' }));
+            socket.send(JSON.stringify({ type: 'ready', local_approval: true }));
             console.log(`Connected to the MCP gateway. Probe marker: ${probeMarker}`);
 
             heartbeat = setInterval(() => {
@@ -120,13 +122,14 @@ function connect({ url, deviceKey }, probeMarker, respond, signal) {
                 return;
             }
 
-            const response = await respond(call);
+            const response = await respond(call, requestSignal);
             if (response && !signal.aborted && socket.readyState === WebSocket.OPEN) {
                 socket.send(JSON.stringify(response));
             }
         });
 
         socket.once('close', () => {
+            connection.abort();
             clearInterval(heartbeat);
             signal.removeEventListener('abort', stop);
             if (handshakeFailure && !signal.aborted) {
@@ -142,14 +145,25 @@ const toolArguments = new Map([
     ['mac_ping', []],
     ['read_file', ['path']],
     ['list_files', ['path']],
+    ['list_directory', ['path']],
+    ['get_file_info', ['path']],
     ['run_task', ['name']],
     [DESKTOP_SNAPSHOT, []],
     [DESKTOP_CLICK, ['snapshot_id', 'control_id']]
 ]);
 
-function createCallResponder({ probeMarker, workspace, task, desktop, signal }) {
+function validFileOption(tool, name, value) {
+    if (!Number.isSafeInteger(value)) return false;
+    if (tool === 'read_file') {
+        if (name === 'offset') return Math.abs(value) <= MAX_PAGED_FILE_BYTES;
+        return name === 'length' && value >= 1 && value <= MAX_READ_LINES;
+    }
+    return tool === 'list_directory' && name === 'depth' && value >= 1 && value <= MAX_LIST_DEPTH;
+}
+
+function createCallResponder({ probeMarker, workspace, task, desktop }) {
     let pending;
-    async function execute(call) {
+    async function execute(call, signal) {
         if (call.tool === 'mac_ping') {
             return { status: 'ok', platform: process.platform, marker: probeMarker };
         }
@@ -157,13 +171,13 @@ function createCallResponder({ probeMarker, workspace, task, desktop, signal }) 
             return runTask(task, call.args.name, call.expires_at, signal);
         }
         if (call.tool === DESKTOP_SNAPSHOT || call.tool === DESKTOP_CLICK) {
-            return desktop.call(call.tool, call.args, call.expires_at);
+            return desktop.call(call.tool, call.args, call.expires_at, signal);
         }
-        return workspaceCall(workspace, call.tool, call.args.path, call.expires_at, signal);
+        return workspaceCall(workspace, call.tool, call.args, call.expires_at, signal);
     }
 
     return {
-        async respond(call) {
+        async respond(call, signal) {
             if (call?.type !== 'call' || typeof call.id !== 'string' || !call.id || call.id.length > 128) return;
             const envelope = { type: 'result', id: call.id };
             const failure = code => ({ ...envelope, error: { code } });
@@ -175,14 +189,15 @@ function createCallResponder({ probeMarker, workspace, task, desktop, signal }) 
             if (!call.args || typeof call.args !== 'object' || Array.isArray(call.args)) {
                 return failure('INVALID_ARGUMENTS');
             }
-            if (Object.keys(call.args).length !== expected.length ||
-                expected.some(name => !Object.hasOwn(call.args, name) || typeof call.args[name] !== 'string')) {
+            if (expected.some(name => !Object.hasOwn(call.args, name) || typeof call.args[name] !== 'string') ||
+                Object.keys(call.args).some(name => !expected.includes(name) &&
+                    !validFileOption(call.tool, name, call.args[name]))) {
                 return failure('INVALID_ARGUMENTS');
             }
             if (pending) return failure('DEVICE_BUSY');
 
             // One execution slot is shared by the current socket and its replacements.
-            pending = execute(call).then(result => ({ ...envelope, result })).catch(error => {
+            pending = execute(call, signal).then(result => ({ ...envelope, result })).catch(error => {
                 if (error instanceof ToolError) return failure(error.message);
                 if (call.tool === DESKTOP_SNAPSHOT) return failure('DESKTOP_HELPER_FAILED');
                 if (call.tool === DESKTOP_CLICK) return failure('OUTCOME_UNKNOWN');

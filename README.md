@@ -1,6 +1,11 @@
 # Personal Mac MCP
 
-Mac 端主动通过 WSS 连接自己的 MCP 网关，用独立的设备密钥认证。连接后会在终端显示本次启动生成的测试标记，按 Ctrl+C 断开。
+使用一台服务器作为 mcp 的服务端，本地电脑使用 wss 连接服务器，最终实现 gpt 的网页版操控本地电脑
+
+## 必需品
+- 一台服务器
+- 一个域名+https配置
+
 
 ## 从项目目录启动
 
@@ -19,7 +24,7 @@ Shell 中已设置的同名环境变量优先。使用 `openssl rand -hex 32` �
 
 ## 文件和预设任务
 
-在 Mac 的配置文件中用 `MAC_MCP_WORKSPACE` 指定一个绝对目录，启用 `read_file` 和 `list_files`。需要短任务时，再用 `MAC_MCP_TASK_FILE` 指向本机的预设 JSON，启用 `run_task`。 [Stage 3 配置和联调](doc/stages/stage-03-development-tools.md)
+在 Mac 的配置文件中用 `MAC_MCP_WORKSPACE` 指定一个绝对目录，启用目录、文件读取和图片预览。需要短任务时，用 `MAC_MCP_TASK_FILE` 指向本机的预设 JSON。文件、任务和窗口操作每次都在 Mac 的启动终端输入一次性验证码后执行。无交互终端时，这些调用会拒绝。 [工具与授权说明](doc/stages/stage-07-desktop-commander-compatibility.md) · [预设任务配置](doc/stages/stage-03-development-tools.md)
 
 ## 单窗口操作
 

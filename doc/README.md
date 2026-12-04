@@ -59,5 +59,6 @@ Desktop Commander 参考范围是 `remote` 的命令行体验和设备本地执�
 | [4 单窗口操作](stages/stage-04-desktop-control.md) | Stage 2 本地链路、Mac 屏幕录制与辅助功能权限 | 已授权窗口完成截图、点击、复查 | 截图与点击本地通过，网页端待验收 |
 | [5 个人运行交付](stages/stage-05-operations.md) | Stage 3 的本地日用流程可用 | 按说明启动、停用、撤销、恢复并完成同一日用流程 | 部署材料齐备，本地恢复通过，公网待验收 |
 | [6 版本发布与按需扩展](stages/stage-06-alternatives.md) | 有 npm 发布或新增能力的实际需求 | 通过所选项的验证 | 按需 |
+| [7 本机授权与 Desktop Commander 兼容](stages/stage-07-desktop-commander-compatibility.md) | Stage 5 实际可连通 | 本机授权后读取文本分页或图片、查看目录和文件属性 | 源码已实现，网页版待验收 |
 
 主线是 **Stage 0 → 1 → 2 → 3 → 5**。Stage 2 完成技术闭环，Stage 3 和 Stage 5 完成个人日用版。Stage 4 通过 Mac 本机配置按需启用，仍用同一个 CLI 启停。Stage 6 包括 Registry 发布和其他扩展。

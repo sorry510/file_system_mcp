@@ -29,7 +29,7 @@ npm ci
 
 | 方向 | `type` | 字段与含义 |
 | --- | --- | --- |
-| Mac → 网关 | `ready` | CLI 可以接收调用 |
+| Mac → 网关 | `ready` | CLI 可以接收调用。从 Stage 7 开始，`local_approval: true` 表示 CLI 支持本机审批 |
 | 网关 → Mac | `call` | `id`（非空字符串，最多 128 字符）、`tool`、`args`、`expires_at` |
 | Mac → 网关 | `result` | 同一 `id`，附成功数据 `result` 或失败原因 `error.code` |
 
@@ -40,6 +40,7 @@ npm ci
 | 场景 | 行为 |
 | --- | --- |
 | Mac 离线或还未发送 `ready` | 返回 `DEVICE_OFFLINE` |
+| 旧版 CLI 已连接，收到需要访问本机数据或执行操作的调用 | 返回 `AGENT_UPGRADE_REQUIRED` |
 | 已有一个设备调用在途 | 返回 `DEVICE_BUSY`，完成后可重新请求 |
 | 调用到达 Mac 时已过期 | CLI 返回 `CALL_EXPIRED` |
 | 只读请求超时或连接中断 | 分别返回 `DEVICE_TIMEOUT` 或 `DEVICE_OFFLINE` |

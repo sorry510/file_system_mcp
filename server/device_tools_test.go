@@ -1,14 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const taskFixture = `
@@ -41,21 +46,33 @@ func TestStage3ThroughGateway(t *testing.T) {
 
 	root := t.TempDir()
 	workspace := filepath.Join(root, "workspace")
-	for _, directory := range []string{"notes", "empty", "many"} {
+	for _, directory := range []string{"notes/deeper", "empty", "many"} {
 		if err := os.MkdirAll(filepath.Join(workspace, directory), 0700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	const notePath, note = "notes/指南.txt", "本机文件\nStage 3\n"
 	writeStage3File(t, filepath.Join(workspace, notePath), note)
+	writeStage3File(t, filepath.Join(workspace, "notes", "deeper", "entry.txt"), "entry")
+	writeStage3File(t, filepath.Join(workspace, "paged.txt"), strings.Repeat("正文\r\n", 1200)+"首\r\n末尾")
 	writeStage3File(t, filepath.Join(workspace, "large.txt"), strings.Repeat("x", maxContentBytes+1))
 	writeStage3File(t, filepath.Join(workspace, "binary"), "\xff")
+	jpegFile := writeDesktopJPEG(t, filepath.Join(workspace, "preview.jpg"), 1)
+	var pngFile bytes.Buffer
+	if err := png.Encode(&pngFile, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
+		t.Fatal(err)
+	}
+	writeStage3File(t, filepath.Join(workspace, "preview.png"), pngFile.String())
+	writeStage3File(t, filepath.Join(workspace, "invalid.png"), "text pretending to be an image")
 	outside := filepath.Join(root, "outside.txt")
 	writeStage3File(t, outside, "outside the workspace")
 	if err := os.Symlink(outside, filepath.Join(workspace, "link")); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(root, filepath.Join(workspace, "folder-link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(root, filepath.Join(workspace, "notes", "outside-link")); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i <= maxListEntries; i++ {
@@ -71,7 +88,22 @@ func TestStage3ThroughGateway(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeStage3File(t, taskPath, string(taskJSON))
-	markers, _ := g.startCLI(t, ctx, node, cert, "MAC_MCP_WORKSPACE="+workspace, "MAC_MCP_TASK_FILE="+taskPath)
+	var usedCode string
+	approvalCount := 0
+	markers, _ := g.startTestCLI(t, ctx, node, cert, func(code string) string {
+		approvalCount++
+		switch approvalCount {
+		case 1:
+			return ""
+		case 2:
+			usedCode = code
+			return code
+		case 3:
+			return usedCode
+		default:
+			return code
+		}
+	}, "MAC_MCP_WORKSPACE="+workspace, "MAC_MCP_TASK_FILE="+taskPath)
 	marker := nextCLIMarker(t, ctx, markers)
 	waitForCLIPing(t, ctx, session, marker)
 	call := func(tool, key, value string) toolOutcome {
@@ -93,10 +125,60 @@ func TestStage3ThroughGateway(t *testing.T) {
 		t.Fatalf("unexpected tool annotations: %v", toolModes)
 	}
 
+	requireToolError(t, call(readFileTool, "path", notePath), "APPROVAL_DENIED")
 	result := stage3Result[readFileResult](t, call(readFileTool, "path", notePath))
 	if result.Path != notePath || result.Content == nil || *result.Content != note {
 		t.Fatalf("the note did not match its Mac fixture: %#v", result)
 	}
+	requireToolError(t, call(readFileTool, "path", notePath), "APPROVAL_DENIED")
+
+	for _, page := range []struct {
+		offset, length int
+		want           string
+	}{
+		{1199, 1, "正文\r\n"},
+		{-2, 1, "首\r\n末尾"},
+		{1202, 2, ""},
+	} {
+		got := stage3Result[readFileResult](t, callDeviceTool(ctx, session, readFileTool, map[string]any{
+			"path": "paged.txt", "offset": page.offset, "length": page.length,
+		}))
+		if got.Content == nil || *got.Content != page.want {
+			t.Fatalf("text page offset=%d length=%d did not match", page.offset, page.length)
+		}
+	}
+	for _, fixture := range []struct {
+		path, mimeType string
+		data           []byte
+	}{
+		{"preview.jpg", "image/jpeg", jpegFile},
+		{"preview.png", "image/png", pngFile.Bytes()},
+	} {
+		outcome := call(readFileTool, "path", fixture.path)
+		file := stage3Result[readFileResult](t, outcome)
+		if len(outcome.result.Content) != 1 || file.Content != nil || file.MIMEType != fixture.mimeType {
+			t.Fatalf("unexpected MCP image preview for %s", fixture.path)
+		}
+		preview, ok := outcome.result.Content[0].(*mcp.ImageContent)
+		if !ok || preview.MIMEType != fixture.mimeType || !bytes.Equal(preview.Data, fixture.data) {
+			t.Fatalf("MCP image preview did not match %s", fixture.path)
+		}
+	}
+	requireToolError(t, call(readFileTool, "path", "invalid.png"), "INVALID_DEVICE_RESULT")
+	info := stage3Result[fileInfoResult](t, call(fileInfoTool, "path", notePath))
+	if info.Path != notePath || info.Type != "file" || info.Size == nil || *info.Size != int64(len(note)) {
+		t.Fatalf("unexpected file metadata: %#v", info)
+	}
+	recursive := stage3Result[listFilesResult](t, call(listDirTool, "path", "notes"))
+	entries := map[string]string{}
+	for _, entry := range recursive.Entries {
+		entries[entry.Path] = entry.Type
+	}
+	if entries["notes/deeper/entry.txt"] != "file" || entries["notes/outside-link"] != "symlink" ||
+		len(entries) != 4 || recursive.Truncated == nil || *recursive.Truncated {
+		t.Fatalf("unexpected bounded directory tree: %#v", recursive)
+	}
+
 	listing := stage3Result[listFilesResult](t, call(listFilesTool, "path", "."))
 	kinds := make(map[string]string)
 	for _, entry := range listing.Entries {

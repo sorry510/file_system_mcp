@@ -44,10 +44,21 @@ test('the remote CLI authenticates, handles calls, and reconnects over TLS', { t
 
     const url = `wss://127.0.0.1:${server.address().port}/agent`;
     const envFile = join(temp, 'remote.env');
-    writeFileSync(envFile, `MAC_MCP_URL=${url}\nMAC_MCP_DEVICE_KEY=${deviceKey}\n`, { mode: 0o600 });
+    const task = join(temp, 'task.json');
+    writeFileSync(join(temp, 'private.txt'), 'synthetic private content');
+    writeFileSync(task, JSON.stringify({
+        name: 'check', executable: process.execPath, args: ['-e', 'console.log("test task")'],
+        cwd: temp, timeout_ms: 1_000
+    }));
+    writeFileSync(envFile, [
+        `MAC_MCP_URL=${url}`, `MAC_MCP_DEVICE_KEY=${deviceKey}`, `MAC_MCP_WORKSPACE=${temp}`,
+        `MAC_MCP_TASK_FILE=${task}`, `MAC_MCP_DESKTOP_HELPER=${process.execPath}`,
+        'MAC_MCP_DESKTOP_BUNDLE_ID=org.example.mcp-test', 'MAC_MCP_DESKTOP_WINDOW_TITLE=Test', ''
+    ].join('\n'), { mode: 0o600 });
     const env = { ...process.env, NODE_EXTRA_CA_CERTS: cert };
-    delete env.MAC_MCP_URL;
-    delete env.MAC_MCP_DEVICE_KEY;
+    for (const key of Object.keys(env)) {
+        if (key.startsWith('MAC_MCP_')) delete env[key];
+    }
 
     const firstConnection = once(connected, 'ready', { signal: t.signal });
     const agent = spawn(process.execPath, [cli, 'remote', '--env-file', envFile], {
@@ -61,7 +72,7 @@ test('the remote CLI authenticates, handles calls, and reconnects over TLS', { t
     });
 
     const [first, ready] = await firstConnection;
-    assert.deepEqual(ready, { type: 'ready' });
+    assert.deepEqual(ready, { type: 'ready', local_approval: true });
 
     const call = {
         type: 'call',
@@ -85,11 +96,23 @@ test('the remote CLI authenticates, handles calls, and reconnects over TLS', { t
     assert.deepEqual(await sendCall(first, { ...call, id: 'invalid', args: { extra: true } }), {
         type: 'result', id: 'invalid', error: { code: 'INVALID_ARGUMENTS' }
     });
+    for (const [tool, args] of [
+        ['list_files', { path: '.' }],
+        ['list_directory', { path: '.', depth: 2 }],
+        ['get_file_info', { path: 'private.txt' }],
+        ['read_file', { path: 'private.txt' }],
+        ['run_task', { name: 'check' }],
+        ['desktop_snapshot', {}]
+    ]) {
+        assert.deepEqual(await sendCall(first, { ...call, id: tool, tool, args }), {
+            type: 'result', id: tool, error: { code: 'APPROVAL_REQUIRED' }
+        });
+    }
 
     const secondConnection = once(connected, 'ready', { signal: t.signal });
     first.close(1001);
     const [second, nextReady] = await secondConnection;
-    assert.deepEqual(nextReady, { type: 'ready' });
+    assert.deepEqual(nextReady, { type: 'ready', local_approval: true });
     const next = await sendCall(second, { ...call, id: 'probe-2', expires_at: Date.now() + 5_000 });
     assert.equal(next.id, 'probe-2');
     assert.equal(next.result.marker, initial.result.marker);

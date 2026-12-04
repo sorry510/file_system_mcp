@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { isAbsolute } from 'node:path';
+import { approveLocally } from './approval.js';
 import { ToolError } from './tool-protocol.js';
 
 export const DESKTOP_SNAPSHOT = 'desktop_snapshot';
@@ -23,7 +24,7 @@ export function readDesktopConfig(env) {
 export function createDesktop(config) {
     let helper;
     return {
-        async call(tool, args, deadline) {
+        async call(tool, args, deadline, signal) {
             if (!config) throw new ToolError('DESKTOP_DISABLED');
             if (tool === DESKTOP_CLICK) {
                 if (!idPattern.test(args.snapshot_id) || !idPattern.test(args.control_id)) {
@@ -31,8 +32,10 @@ export function createDesktop(config) {
                 }
                 if (!helper) throw new ToolError('INVALID_SNAPSHOT');
             }
+            await approveLocally({ tool, app: config.bundleId, window: config.title, ...args }, deadline, signal);
+            if (tool === DESKTOP_CLICK && !helper) throw new ToolError('INVALID_SNAPSHOT');
             const timeout = deadline - Date.now() - 250;
-            if (timeout <= 0) throw new ToolError('CALL_EXPIRED');
+            if (timeout <= 0 || signal.aborted) throw new ToolError('CALL_EXPIRED');
             if (!helper) {
                 const started = startHelper(config, () => {
                     if (helper === started) helper = undefined;

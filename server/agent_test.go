@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -154,7 +155,7 @@ func TestDeviceRelay(t *testing.T) {
 	}
 	_ = resp.Body.Close()
 
-	if err := wsjson.Write(ctx, conn, agentMessage{Type: "ready"}); err != nil {
+	if err := wsjson.Write(ctx, conn, agentMessage{Type: "ready", LocalApproval: true}); err != nil {
 		t.Fatal(err)
 	}
 	requests := make(chan agentRequest)
@@ -259,6 +260,33 @@ func TestDeviceRelay(t *testing.T) {
 	}
 }
 
+func TestLegacyAgentCannotAccessDataTools(t *testing.T) {
+	g := newTestGateway(t, testDeviceKey)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, session := g.openMCP(t, ctx)
+	conn, _, err := g.dialAgent(ctx, testDeviceKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	if err := wsjson.Write(ctx, conn, agentMessage{Type: "ready"}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		outcome := callDeviceTool(ctx, session, readFileTool, map[string]any{"path": "test.txt"})
+		if !outcome.hasError("DEVICE_OFFLINE") {
+			requireToolError(t, outcome, "AGENT_UPGRADE_REQUIRED")
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("the gateway did not accept the legacy agent")
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+}
+
 func TestMacCLIThroughGateway(t *testing.T) {
 	g, node, cert := newCLITestGateway(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
@@ -321,17 +349,46 @@ func newCLITestGateway(t *testing.T) (gatewayFixture, string, string) {
 
 func (g gatewayFixture) startCLI(t *testing.T, ctx context.Context, node, certificate string, settings ...string) (<-chan string, func()) {
 	t.Helper()
+	return g.startTestCLI(t, ctx, node, certificate, nil, settings...)
+}
+
+func (g gatewayFixture) startTestCLI(t *testing.T, ctx context.Context, node, certificate string, authorize func(string) string, settings ...string) (<-chan string, func()) {
+	t.Helper()
+	command := []string{node, "../bin/cli.js", "remote"}
+	if authorize != nil {
+		if _, err := exec.LookPath("script"); err != nil {
+			t.Skip("script is required to test approval in a terminal")
+		}
+		switch runtime.GOOS {
+		case "darwin":
+			command = append([]string{"script", "-q", "/dev/null"}, command...)
+		case "linux":
+			command = []string{"script", "-q", "-e", "-c", `exec "$MAC_MCP_TEST_NODE" ../bin/cli.js remote`, "/dev/null"}
+		default:
+			t.Skip("terminal approval integration uses script on macOS or Linux")
+		}
+	}
 	childCtx, cancel := context.WithCancel(ctx)
-	cmd := exec.CommandContext(childCtx, node, "../bin/cli.js", "remote")
+	cmd := exec.CommandContext(childCtx, command[0], command[1:]...)
 	cmd.Env = append(cmd.Environ(),
 		"MAC_MCP_URL="+g.agentURL(), "MAC_MCP_DEVICE_KEY="+testDeviceKey,
 		"NODE_EXTRA_CA_CERTS="+certificate,
+		"MAC_MCP_TEST_NODE="+node,
 		"MAC_MCP_WORKSPACE=", "MAC_MCP_TASK_FILE=",
 		"MAC_MCP_DESKTOP_HELPER=", "MAC_MCP_DESKTOP_BUNDLE_ID=", "MAC_MCP_DESKTOP_WINDOW_TITLE=",
 	)
 	cmd.Env = append(cmd.Env, settings...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
+	var terminalInput interface{ Write([]byte) (int, error) }
+	if authorize != nil {
+		input, err := cmd.StdinPipe()
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		terminalInput = input
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		cancel()
@@ -348,10 +405,17 @@ func (g gatewayFixture) startCLI(t *testing.T, ctx context.Context, node, certif
 		defer close(markers)
 		scanner := bufio.NewScanner(stdout)
 		for scanner.Scan() {
-			if _, marker, ok := strings.Cut(scanner.Text(), "Probe marker: "); ok {
+			line := scanner.Text()
+			if _, marker, ok := strings.Cut(line, "Probe marker: "); ok {
 				select {
 				case markers <- marker:
 				default:
+				}
+			}
+			if terminalInput != nil {
+				if prompt, ok := strings.CutPrefix(line, "The result may be sent to the remote AI. Enter "); ok {
+					code, _, _ := strings.Cut(prompt, " within ")
+					_, _ = terminalInput.Write([]byte(authorize(code) + "\n"))
 				}
 			}
 		}
