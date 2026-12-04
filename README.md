@@ -1,17 +1,10 @@
 # Personal Mac MCP
 
-Mac 端在终端运行 `personal-mac-mcp remote`。它主动通过 WSS 连接自己的 MCP 网关，用独立的设备密钥认证。连接后会在终端显示本次启动生成的测试标记，按 Ctrl+C 断开。
+Mac 端主动通过 WSS 连接自己的 MCP 网关，用独立的设备密钥认证。连接后会在终端显示本次启动生成的测试标记，按 Ctrl+C 断开。
 
 ## 从项目目录启动
 
-需要 Node.js 22.12 或更新版本。
-
-```sh
-npm ci
-npx --yes . remote --help
-```
-
-连接时，将网关地址和设备密钥保存在仅自己可读取的配置文件中。
+需要 Node.js 22.12 或更新版本。首次运行时用 `npm ci` 安装依赖。将网关地址和设备密钥写入项目根目录的 `.env`。
 
 ```dotenv
 MAC_MCP_URL=wss://mcp.example.com/agent
@@ -19,10 +12,10 @@ MAC_MCP_DEVICE_KEY=replace-with-your-device-key
 ```
 
 ```sh
-npx --yes . remote --env-file "$HOME/.config/personal-mac-mcp/remote.env"
+npm start
 ```
 
-`--env-file` 指向你保存的配置。也可以直接设置这两个环境变量，环境变量优先。使用 `openssl rand -hex 32` 生成设备密钥，并在网关和 Mac 的受保护配置中保存同一个值。
+Shell 中已设置的同名环境变量优先。使用 `openssl rand -hex 32` 生成设备密钥，并在网关和 Mac 的受保护配置中保存同一个值。
 
 ## 文件和预设任务
 
