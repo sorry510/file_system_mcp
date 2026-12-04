@@ -40,7 +40,7 @@ async function loadWritableWorkspace(path, workspace) {
 
 async function managedPaths(config) {
     const protectedPaths = new Set();
-    for (const path of [agentPath, config.envFile, config.taskFile, config.desktop?.helper]) {
+    for (const path of [agentPath, config.envFile, config.desktop?.helper]) {
         if (!path) continue;
         const absolute = resolve(path);
         protectedPaths.add(absolute);
@@ -120,6 +120,7 @@ export async function createWorkspaceTools(config) {
     const searches = createSearchSessions(workspace, runWorker);
     const wait = deadline => Math.min(workerTime, deadline - Date.now());
     return {
+        readScope: workspace,
         async call(tool, args, deadline, signal) {
             if (!workspace) throw new ToolError('WORKSPACE_DISABLED');
             if (searchTools.has(tool)) return searches.call(tool, args, deadline, signal);

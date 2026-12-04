@@ -15,7 +15,6 @@ const (
 	listFilesTool   = "list_files"
 	listDirTool     = "list_directory"
 	fileInfoTool    = "get_file_info"
-	runTaskTool     = "run_task"
 	maxPathBytes    = 512
 	maxContentBytes = 8 << 10
 	maxListEntries  = 64
@@ -36,17 +35,6 @@ type pathArgs struct {
 	Path string `json:"path"`
 }
 
-type taskArgs struct {
-	Name string `json:"name"`
-}
-
-type runTaskResult struct {
-	ExitCode  json.RawMessage `json:"exit_code"`
-	Output    *string         `json:"output"`
-	TimedOut  *bool           `json:"timed_out"`
-	Truncated *bool           `json:"truncated"`
-}
-
 func addAgentTools(server *mcp.Server, agent *agentRelay) {
 	addAgentTool(server, agent, deviceTool(macPingTool, "Return the connected Mac CLI's probe marker.", "", true),
 		func(_ struct{}, result macPingResult) bool {
@@ -56,30 +44,15 @@ func addAgentTools(server *mcp.Server, agent *agentRelay) {
 	addDirectoryTools(server, agent)
 	addFileOperations(server, agent)
 	addSearchTools(server, agent)
-	task := deviceTool(runTaskTool, "Run the Mac owner's configured short task by name after one-time approval in the Mac terminal. It can change local state.", "name", false)
-	task.OutputSchema = map[string]any{
-		"type":     "object",
-		"required": []string{"exit_code", "output", "timed_out", "truncated"},
-		"properties": map[string]any{
-			"exit_code": map[string]any{"type": []string{"integer", "null"}},
-			"output":    map[string]any{"type": "string"},
-			"timed_out": map[string]any{"type": "boolean"},
-			"truncated": map[string]any{"type": "boolean"},
-		},
-	}
-	addAgentTool(server, agent, task, validTaskResult)
+	addProcessTools(server, agent)
 	addDesktopTools(server, agent)
 }
 
 func deviceTool(name, description, parameter string, readOnly bool) *mcp.Tool {
 	schema := map[string]any{"type": "object", "additionalProperties": false}
 	if parameter != "" {
-		limit := maxPathBytes
-		if parameter == "name" {
-			limit = 64
-		}
 		schema["properties"] = map[string]any{
-			parameter: map[string]any{"type": "string", "minLength": 1, "maxLength": limit},
+			parameter: stringSchema(1, maxPathBytes),
 		}
 		schema["required"] = []string{parameter}
 	}
@@ -122,17 +95,4 @@ func validDevicePath(value string, allowRoot bool) bool {
 		}
 	}
 	return true
-}
-
-func validTaskResult(_ taskArgs, result runTaskResult) bool {
-	if result.Output == nil || len(*result.Output) > maxContentBytes ||
-		result.TimedOut == nil || result.Truncated == nil {
-		return false
-	}
-	if string(result.ExitCode) == "null" {
-		return true
-	}
-	var exitCode int
-	return !*result.TimedOut && json.Unmarshal(result.ExitCode, &exitCode) == nil &&
-		exitCode >= 0 && exitCode <= 255
 }

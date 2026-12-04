@@ -155,7 +155,7 @@ func TestDeviceRelay(t *testing.T) {
 	}
 	_ = resp.Body.Close()
 
-	if err := wsjson.Write(ctx, conn, agentMessage{Type: "ready", LocalApproval: true}); err != nil {
+	if err := wsjson.Write(ctx, conn, agentMessage{Type: "ready", LocalApproval: true, NativeCommands: true}); err != nil {
 		t.Fatal(err)
 	}
 	requests := make(chan agentRequest)
@@ -214,18 +214,18 @@ func TestDeviceRelay(t *testing.T) {
 	reply(nextRequest(macPingTool).ID, "invalid-marker")
 	requireToolError(t, <-bad, "INVALID_DEVICE_RESULT")
 
-	badTask := make(chan toolOutcome, 1)
+	badProcess := make(chan toolOutcome, 1)
 	go func() {
-		badTask <- callDeviceTool(ctx, session, runTaskTool, map[string]any{"name": "check"})
+		badProcess <- callDeviceTool(ctx, session, startProcessTool, map[string]any{"command": "uname -s"})
 	}()
 	if err := wsjson.Write(ctx, conn, agentMessage{
 		Type:   "result",
-		ID:     nextRequest(runTaskTool).ID,
-		Result: json.RawMessage(`{"output":"partial","timed_out":false,"truncated":false}`),
+		ID:     nextRequest(startProcessTool).ID,
+		Result: json.RawMessage(`{"status":"running","output_bytes":0}`),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	requireToolError(t, <-badTask, "OUTCOME_UNKNOWN")
+	requireToolError(t, <-badProcess, "OUTCOME_UNKNOWN")
 
 	timedOut := startMacPing(ctx, session)
 	old := nextRequest(macPingTool)
@@ -261,29 +261,41 @@ func TestDeviceRelay(t *testing.T) {
 }
 
 func TestLegacyAgentCannotAccessDataTools(t *testing.T) {
-	g := newTestGateway(t, testDeviceKey)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	_, session := g.openMCP(t, ctx)
-	conn, _, err := g.dialAgent(ctx, testDeviceKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.CloseNow()
-	if err := wsjson.Write(ctx, conn, agentMessage{Type: "ready"}); err != nil {
-		t.Fatal(err)
-	}
-	for {
-		outcome := callDeviceTool(ctx, session, readFileTool, map[string]any{"path": "test.txt"})
-		if !outcome.hasError("DEVICE_OFFLINE") {
-			requireToolError(t, outcome, "AGENT_UPGRADE_REQUIRED")
-			return
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatal("the gateway did not accept the legacy agent")
-		case <-time.After(25 * time.Millisecond):
-		}
+	for _, check := range []struct {
+		name          string
+		localApproval bool
+		tool          string
+		args          map[string]any
+	}{
+		{"before local approvals", false, readFileTool, map[string]any{"path": "test.txt"}},
+		{"before native commands", true, startProcessTool, map[string]any{"command": "uname -s"}},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			g := newTestGateway(t, testDeviceKey)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			_, session := g.openMCP(t, ctx)
+			conn, _, err := g.dialAgent(ctx, testDeviceKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.CloseNow()
+			if err := wsjson.Write(ctx, conn, agentMessage{Type: "ready", LocalApproval: check.localApproval}); err != nil {
+				t.Fatal(err)
+			}
+			for {
+				outcome := callDeviceTool(ctx, session, check.tool, check.args)
+				if !outcome.hasError("DEVICE_OFFLINE") {
+					requireToolError(t, outcome, "AGENT_UPGRADE_REQUIRED")
+					return
+				}
+				select {
+				case <-ctx.Done():
+					t.Fatal("the gateway did not accept the legacy agent")
+				case <-time.After(25 * time.Millisecond):
+				}
+			}
+		})
 	}
 }
 
@@ -297,7 +309,7 @@ func TestMacCLIThroughGateway(t *testing.T) {
 	first := nextCLIMarker(t, ctx, markers)
 	waitForCLIPing(t, ctx, session, first)
 	requireToolError(t, callDeviceTool(ctx, session, readFileTool, map[string]any{"path": "notes.txt"}), "WORKSPACE_DISABLED")
-	requireToolError(t, callDeviceTool(ctx, session, runTaskTool, map[string]any{"name": "check"}), "TASK_DISABLED")
+	requireToolError(t, callDeviceTool(ctx, session, startProcessTool, map[string]any{"command": "uname -s"}), "APPROVAL_REQUIRED")
 	requireToolError(t, callDeviceTool(ctx, session, desktopSnapshotTool, nil), "DESKTOP_DISABLED")
 	select {
 	case conn := <-g.agentConnections:
@@ -374,7 +386,7 @@ func (g gatewayFixture) startTestCLI(t *testing.T, ctx context.Context, node, ce
 		"MAC_MCP_URL="+g.agentURL(), "MAC_MCP_DEVICE_KEY="+testDeviceKey,
 		"NODE_EXTRA_CA_CERTS="+certificate,
 		"MAC_MCP_TEST_NODE="+node,
-		"MAC_MCP_WORKSPACE=", "MAC_MCP_WRITE_WORKSPACE=", "MAC_MCP_TASK_FILE=",
+		"MAC_MCP_WORKSPACE=", "MAC_MCP_WRITE_WORKSPACE=",
 		"MAC_MCP_DESKTOP_HELPER=", "MAC_MCP_DESKTOP_BUNDLE_ID=", "MAC_MCP_DESKTOP_WINDOW_TITLE=",
 	)
 	cmd.Env = append(cmd.Env, settings...)

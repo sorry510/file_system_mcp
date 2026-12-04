@@ -79,7 +79,7 @@ export function sameVersion(before, after) {
         before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs;
 }
 
-export function readBytes(name, limit, before = inspect(name)) {
+export function openRegularFile(name, before = inspect(name)) {
     if (!before.isFile()) throw new ToolError('NOT_REGULAR_FILE');
     if (before.nlink !== 1n) throw new ToolError('PATH_HARDLINK');
     const fd = openSync(name, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -87,6 +87,16 @@ export function readBytes(name, limit, before = inspect(name)) {
         const opened = fstatSync(fd, { bigint: true });
         if (!opened.isFile()) throw new ToolError('NOT_REGULAR_FILE');
         if (!sameVersion(opened, before)) throw new ToolError('PATH_CHANGED');
+        return { fd, opened };
+    } catch (error) {
+        closeSync(fd);
+        throw error;
+    }
+}
+
+export function readBytes(name, limit, before = inspect(name)) {
+    const { fd, opened } = openRegularFile(name, before);
+    try {
         if (opened.size > BigInt(limit)) throw new ToolError('FILE_TOO_LARGE');
 
         const buffer = Buffer.alloc(limit + 1);

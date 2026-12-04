@@ -46,17 +46,12 @@ test('the remote CLI authenticates, handles calls, and reconnects over TLS', { t
     const writable = join(temp, 'writable');
     mkdirSync(writable);
     const envFile = join(writable, 'remote.env');
-    const task = join(temp, 'task.json');
     writeFileSync(join(temp, 'private.txt'), 'synthetic private content');
     writeFileSync(join(writable, 'notes.txt'), 'original');
-    writeFileSync(task, JSON.stringify({
-        name: 'check', executable: process.execPath, args: ['-e', 'console.log("test task")'],
-        cwd: temp, timeout_ms: 1_000
-    }));
     writeFileSync(envFile, [
         `MAC_MCP_URL=${url}`, `MAC_MCP_DEVICE_KEY=${deviceKey}`, `MAC_MCP_WORKSPACE=${temp}`,
         `MAC_MCP_WRITE_WORKSPACE=${writable}`,
-        `MAC_MCP_TASK_FILE=${task}`, `MAC_MCP_DESKTOP_HELPER=${process.execPath}`,
+        `MAC_MCP_DESKTOP_HELPER=${process.execPath}`,
         'MAC_MCP_DESKTOP_BUNDLE_ID=org.example.mcp-test', 'MAC_MCP_DESKTOP_WINDOW_TITLE=Test', ''
     ].join('\n'), { mode: 0o600 });
     const env = { ...process.env, NODE_EXTRA_CA_CERTS: cert };
@@ -76,7 +71,7 @@ test('the remote CLI authenticates, handles calls, and reconnects over TLS', { t
     });
 
     const [first, ready] = await firstConnection;
-    assert.deepEqual(ready, { type: 'ready', local_approval: true });
+    assert.deepEqual(ready, { type: 'ready', local_approval: true, native_commands: true });
 
     const call = {
         type: 'call',
@@ -113,7 +108,8 @@ test('the remote CLI authenticates, handles calls, and reconnects over TLS', { t
         ['create_directory', { path: 'writable/new-dir' }],
         ['start_search', { path: '.', pattern: 'private', searchType: 'content' }],
         ['list_searches', {}],
-        ['run_task', { name: 'check' }],
+        ['start_process', { command: 'uname -s' }],
+        ['list_sessions', {}],
         ['desktop_snapshot', {}]
     ]) {
         assert.deepEqual(await sendCall(first, { ...call, id: tool, tool, args }), {
@@ -126,6 +122,9 @@ test('the remote CLI authenticates, handles calls, and reconnects over TLS', { t
     assert.deepEqual(await sendCall(first, { ...call, id: 'remote-approval', tool: 'read_multiple_files', args: {
         paths: ['private.txt'], approval: true
     } }), { type: 'result', id: 'remote-approval', error: { code: 'INVALID_ARGUMENTS' } });
+    assert.deepEqual(await sendCall(first, { ...call, id: 'host-options', tool: 'start_process', args: {
+        command: 'uname -s', shell: 'sh'
+    } }), { type: 'result', id: 'host-options', error: { code: 'INVALID_ARGUMENTS' } });
     assert.equal(readFileSync(join(writable, 'notes.txt'), 'utf8'), 'original');
     assert.ok(!existsSync(join(writable, 'moved.txt')));
     assert.ok(!existsSync(join(writable, 'new-dir')));
@@ -133,7 +132,7 @@ test('the remote CLI authenticates, handles calls, and reconnects over TLS', { t
     const secondConnection = once(connected, 'ready', { signal: t.signal });
     first.close(1001);
     const [second, nextReady] = await secondConnection;
-    assert.deepEqual(nextReady, { type: 'ready', local_approval: true });
+    assert.deepEqual(nextReady, { type: 'ready', local_approval: true, native_commands: true });
     const next = await sendCall(second, { ...call, id: 'probe-2', expires_at: Date.now() + 5_000 });
     assert.equal(next.id, 'probe-2');
     assert.equal(next.result.marker, initial.result.marker);

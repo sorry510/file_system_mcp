@@ -82,7 +82,7 @@ npx --yes --package ./dist/personal-mac-mcp-0.1.0.tgz -- \
 | 撤回旧设备凭据 | 停止 Mac CLI，在两端写入同一把新 `MAC_MCP_DEVICE_KEY`。重启网关和 Mac CLI。旧设备密钥被拒绝，ChatGPT 重新授权。 |
 | 暂停整个入口 | 对服务运行 `sudo systemctl stop personal-mac-mcp`。前台运行时按 Ctrl+C。恢复网关后 Mac 重连，ChatGPT 重新授权。 |
 
-授权码和访问令牌保存在网关进程内存中，重启会清空。断线期间有结果未知的任务或点击时，先在 Mac 确认状态，再发起新调用。Mac 从睡眠或断网恢复后，等待连接提示，再读取同一份测试文件。
+授权码和访问令牌保存在网关进程内存中，重启会清空。断线期间有结果未知的文件操作或点击时，先在 Mac 确认状态，再发起新调用。Stage 9 的本机命令会话在设备断线后清理。Mac 从睡眠或断网恢复后，等待连接提示，再读取同一份测试文件。 [命令会话运行与日志](stage-09-command-sessions.md)
 
 ## 日志与排错
 

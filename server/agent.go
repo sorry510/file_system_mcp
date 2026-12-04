@@ -22,7 +22,7 @@ const (
 	agentPingEvery  = 20 * time.Second
 	agentPongWait   = 5 * time.Second
 	deviceCallWait  = 5 * time.Second
-	taskCallWait    = 15 * time.Second
+	processCallWait = 15 * time.Second
 	desktopCallWait = 8 * time.Second
 	approvalWait    = 20 * time.Second
 	maxDeviceArgs   = 60 << 10
@@ -48,10 +48,11 @@ type agentRelay struct {
 }
 
 type agentSession struct {
-	conn          *websocket.Conn
-	ctx           context.Context
-	localApproval bool
-	pending       *deviceCall
+	conn           *websocket.Conn
+	ctx            context.Context
+	localApproval  bool
+	nativeCommands bool
+	pending        *deviceCall
 }
 
 type deviceCall struct {
@@ -71,11 +72,13 @@ type agentRequest struct {
 }
 
 type agentMessage struct {
-	Type          string          `json:"type"`
-	ID            string          `json:"id"`
-	LocalApproval bool            `json:"local_approval,omitempty"`
-	Result        json.RawMessage `json:"result,omitempty"`
-	Error         *struct {
+	Type           string           `json:"type"`
+	ID             string           `json:"id"`
+	LocalApproval  bool             `json:"local_approval,omitempty"`
+	NativeCommands bool             `json:"native_commands,omitempty"`
+	Result         json.RawMessage  `json:"result,omitempty"`
+	Log            *agentProcessLog `json:"log,omitempty"`
+	Error          *struct {
 		Code string `json:"code"`
 	} `json:"error,omitempty"`
 }
@@ -137,14 +140,31 @@ func (a *agentRelay) accept(w http.ResponseWriter, r *http.Request) {
 	session.conn = conn
 	session.ctx = ctx
 	session.localApproval = message.LocalApproval
+	session.nativeCommands = message.NativeCommands
 	a.mu.Unlock()
 
 	log.Print("Mac agent ready")
 	defer log.Print("Mac agent disconnected")
 	go keepAgentAlive(ctx, conn)
+	var logWindow time.Time
+	var logCount int
 	for {
 		message, err := readAgentMessage(ctx, conn)
-		if err != nil || message.Type != "result" {
+		if err != nil {
+			return
+		}
+		if message.Type == "log" {
+			if time.Since(logWindow) >= time.Second {
+				logWindow = time.Now()
+				logCount = 0
+			}
+			if logCount < 20 && message.Log != nil && message.ID == "" && message.Error == nil && len(message.Result) == 0 {
+				logCount++
+				message.Log.write()
+			}
+			continue
+		}
+		if message.Type != "result" || message.Log != nil {
 			return
 		}
 		a.mu.Lock()
@@ -217,14 +237,18 @@ func (a *agentRelay) call(ctx context.Context, tool string, args any) (json.RawM
 		a.mu.Unlock()
 		return nil, errAgentUpgrade
 	}
+	if isProcessTool(tool) && !session.nativeCommands {
+		a.mu.Unlock()
+		return nil, errAgentUpgrade
+	}
 	if session.pending != nil {
 		a.mu.Unlock()
 		return nil, errDeviceBusy
 	}
 	timeout := deviceCallWait
 	switch tool {
-	case runTaskTool:
-		timeout = taskCallWait
+	case startProcessTool, readProcessTool, interactProcessTool, stopProcessTool:
+		timeout = processCallWait
 	case desktopSnapshotTool, desktopClickTool:
 		timeout = desktopCallWait
 	}
@@ -303,7 +327,8 @@ func (message agentMessage) payload() (json.RawMessage, error) {
 			"NOT_DIRECTORY", "NOT_REGULAR_FILE", "FILE_TOO_LARGE", "INVALID_UTF8", "FILE_ACCESS_DENIED", "FILE_IO_ERROR",
 			"WORKSPACE_WRITE_DISABLED", "WRITE_PATH_DENIED", "UNSUPPORTED_FILE_TYPE", "PATH_HARDLINK", "EDIT_CONFLICT", "DESTINATION_EXISTS", "CROSS_DEVICE_MOVE",
 			"SENSITIVE_PATH", "INVALID_SEARCH_PATTERN", "SEARCH_NOT_FOUND", "SEARCH_SESSION_LIMIT",
-			"TASK_DISABLED", "TASK_NOT_FOUND", "TASK_START_FAILED",
+			"COMMAND_DENIED", "COMMAND_RUNTIME_UNAVAILABLE", "COMMAND_START_FAILED", "COMMAND_FAILED",
+			"PROCESS_NOT_FOUND", "PROCESS_INPUT_CLOSED", "PROCESS_LIMIT",
 			"DESKTOP_DISABLED", "DESKTOP_HELPER_FAILED", "DESKTOP_SESSION_INACTIVE",
 			"SCREEN_PERMISSION_DENIED", "ACCESSIBILITY_PERMISSION_DENIED", "WINDOW_UNAVAILABLE", "WINDOW_CHANGED",
 			"SCREEN_CAPTURE_FAILED", "INVALID_SNAPSHOT", "CONTROL_UNAVAILABLE", "OUTCOME_UNKNOWN":

@@ -16,28 +16,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const taskFixture = `
-const { appendFileSync, readFileSync } = require('node:fs');
-switch (readFileSync('mode', 'utf8')) {
-  case 'check':
-    process.stdout.write('workspace check\n');
-    process.stderr.write('test diagnostic\n');
-    process.stdout.write(process.env.MAC_MCP_DEVICE_KEY ? 'credential leaked\n' : 'credential omitted\n');
-    process.exitCode = 7;
-    break;
-  case 'large':
-    process.stdout.write('x'.repeat(9000));
-    break;
-  case 'timeout':
-    setTimeout(() => {}, 5000);
-    break;
-  case 'once':
-    appendFileSync('calls', 'started\n');
-    setTimeout(() => {}, 5000);
-    break;
-}
-`
-
 func TestStage3ThroughGateway(t *testing.T) {
 	g, node, cert := newCLITestGateway(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
@@ -79,15 +57,6 @@ func TestStage3ThroughGateway(t *testing.T) {
 		writeStage3File(t, filepath.Join(workspace, "many", fmt.Sprintf("%03d.txt", i)), "")
 	}
 
-	taskPath := filepath.Join(root, "task.json")
-	taskJSON, err := json.Marshal(map[string]any{
-		"name": "check", "executable": node, "args": []string{"-e", taskFixture},
-		"cwd": root, "timeout_ms": 1500,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeStage3File(t, taskPath, string(taskJSON))
 	var usedCode string
 	approvalCount := 0
 	markers, _ := g.startTestCLI(t, ctx, node, cert, func(code string) string {
@@ -103,7 +72,7 @@ func TestStage3ThroughGateway(t *testing.T) {
 		default:
 			return code
 		}
-	}, "MAC_MCP_WORKSPACE="+workspace, "MAC_MCP_TASK_FILE="+taskPath)
+	}, "MAC_MCP_WORKSPACE="+workspace)
 	marker := nextCLIMarker(t, ctx, markers)
 	waitForCLIPing(t, ctx, session, marker)
 	call := func(tool, key, value string) toolOutcome {
@@ -120,8 +89,7 @@ func TestStage3ThroughGateway(t *testing.T) {
 			toolModes[tool.Name] = tool.Annotations.ReadOnlyHint
 		}
 	}
-	if taskReadOnly, exists := toolModes[runTaskTool]; !exists || taskReadOnly ||
-		!toolModes[readFileTool] || !toolModes[listFilesTool] {
+	if !toolModes[readFileTool] || !toolModes[listFilesTool] {
 		t.Fatalf("unexpected tool annotations: %v", toolModes)
 	}
 
@@ -217,50 +185,11 @@ func TestStage3ThroughGateway(t *testing.T) {
 		})
 	}
 
-	mode := filepath.Join(root, "mode")
-	writeStage3File(t, mode, "check")
-	requireToolError(t, call(runTaskTool, "name", "unconfigured-task"), "TASK_NOT_FOUND")
-	extra := callDeviceTool(ctx, session, runTaskTool, map[string]any{"name": "check", "args": []string{"extra"}})
-	if extra.err == nil && (extra.result == nil || !extra.result.IsError) {
-		t.Fatal("run_task accepted an argument other than its preset name")
-	}
-	completed := stage3Result[runTaskResult](t, call(runTaskTool, "name", "check"))
-	if string(completed.ExitCode) != "7" || completed.TimedOut == nil || *completed.TimedOut ||
-		completed.Truncated == nil || *completed.Truncated || completed.Output == nil ||
-		!strings.Contains(*completed.Output, "workspace check") ||
-		!strings.Contains(*completed.Output, "test diagnostic") ||
-		!strings.Contains(*completed.Output, "credential omitted") {
-		t.Fatalf("unexpected completed task result: %#v", completed)
-	}
-	writeStage3File(t, mode, "large")
-	truncated := stage3Result[runTaskResult](t, call(runTaskTool, "name", "check"))
-	if string(truncated.ExitCode) != "0" || truncated.Output == nil || len(*truncated.Output) != maxContentBytes ||
-		truncated.Truncated == nil || !*truncated.Truncated || truncated.TimedOut == nil || *truncated.TimedOut {
-		t.Fatal("task output did not stop at the output limit")
-	}
-	writeStage3File(t, mode, "timeout")
-	timedOut := stage3Result[runTaskResult](t, call(runTaskTool, "name", "check"))
-	if string(timedOut.ExitCode) != "null" || timedOut.TimedOut == nil || !*timedOut.TimedOut ||
-		timedOut.Truncated == nil || *timedOut.Truncated {
-		t.Fatalf("unexpected timed-out task result: %#v", timedOut)
-	}
-
-	writeStage3File(t, mode, "once")
-	outcome := make(chan toolOutcome, 1)
-	go func() { outcome <- call(runTaskTool, "name", "check") }()
-	calls := filepath.Join(root, "calls")
-	waitForTaskFixture(t, ctx, calls)
 	select {
 	case conn := <-g.agentConnections:
 		_ = conn.Close()
 	case <-ctx.Done():
 		t.Fatal("the gateway did not record the CLI connection")
-	}
-	select {
-	case got := <-outcome:
-		requireToolError(t, got, "OUTCOME_UNKNOWN")
-	case <-ctx.Done():
-		t.Fatal("the task call did not finish after disconnection")
 	}
 	if nextCLIMarker(t, ctx, markers) != marker {
 		t.Fatal("the Mac CLI did not reconnect with the same marker")
@@ -279,9 +208,6 @@ func TestStage3ThroughGateway(t *testing.T) {
 			t.Fatal("the reconnected device did not accept a new read")
 		case <-time.After(25 * time.Millisecond):
 		}
-	}
-	if invocations, err := os.ReadFile(calls); err != nil || string(invocations) != "started\n" {
-		t.Fatalf("the task completed %q invocations after reconnection (read error %v)", invocations, err)
 	}
 }
 
@@ -305,21 +231,5 @@ func writeStage3File(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func waitForTaskFixture(t *testing.T, ctx context.Context, path string) {
-	t.Helper()
-	ticker := time.NewTicker(15 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		if data, err := os.ReadFile(path); err == nil && len(data) > 0 {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatal("the Mac task did not reach the fixture")
-		case <-ticker.C:
-		}
 	}
 }

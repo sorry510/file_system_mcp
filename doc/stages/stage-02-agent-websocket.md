@@ -29,11 +29,12 @@ npm ci
 
 | 方向 | `type` | 字段与含义 |
 | --- | --- | --- |
-| Mac → 网关 | `ready` | CLI 可以接收调用。从 Stage 7 开始，`local_approval: true` 表示 CLI 支持本机审批 |
+| Mac → 网关 | `ready` | CLI 可以接收调用。`local_approval: true` 表示支持本机审批，`native_commands: true` 表示使用本机命令白名单 |
 | 网关 → Mac | `call` | `id`（非空字符串，最多 128 字符）、`tool`、`args`、`expires_at` |
 | Mac → 网关 | `result` | 同一 `id`，附成功数据 `result` 或失败原因 `error.code` |
+| Mac → 网关 | `log` | Stage 9 命令会话状态与输出进度。字段为 `log.event`、`log.pid`、`log.status` 和 `log.output_bytes` |
 
-`mac_ping` 的 `args` 是空对象。成功结果包含 `status`（值为 `ok`）、`platform` 和 `marker`（UUID）。后续工具沿用同一消息格式。CLI 接收网关请求的上限为 64 KiB。Stage 4 起网关接收设备消息的上限为 512 KiB，以容纳截图结果。 [文件和任务工具](stage-03-development-tools.md) · [单窗口工具](stage-04-desktop-control.md)
+`mac_ping` 的 `args` 是空对象。成功结果包含 `status`（值为 `ok`）、`platform` 和 `marker`（UUID）。后续工具沿用同一消息格式。CLI 接收网关请求的上限为 64 KiB。Stage 4 起网关接收设备消息的上限为 512 KiB，以容纳截图结果。 [文件工具](stage-03-development-tools.md) · [单窗口工具](stage-04-desktop-control.md) · [命令会话日志](stage-09-command-sessions.md#wss-日志)
 
 ## 断线与超时处理
 
@@ -47,7 +48,7 @@ npm ci
 | 匹配当前调用的结果格式错误 | 返回 `INVALID_DEVICE_RESULT` |
 | 回应来自旧连接、已超时或已结束的 ID | 丢弃回应，以免影响下一次调用 |
 
-网页请求中止后，已发出的调用仍保留到设备回应、断线或截止时间。设备重连后只接收新调用。Stage 3 的任务已发送但没收到确认时以 `OUTCOME_UNKNOWN` 表示，用户可发起新请求查询实际状态。
+网页请求中止后，已发出的调用仍保留到设备回应、断线或截止时间。设备重连后只接收新调用。操作已发出但没收到确认时返回 `OUTCOME_UNKNOWN`。Stage 9 的命令会话随设备断线清理。
 
 ## 交付物
 
