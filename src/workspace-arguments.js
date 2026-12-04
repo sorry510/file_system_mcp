@@ -1,5 +1,5 @@
 import {
-    MAX_BATCH_FILES, MAX_CONTENT_BYTES, MAX_EDIT_REPLACEMENTS, MAX_LIST_DEPTH, MAX_PAGED_FILE_BYTES,
+    MAX_BATCH_FILES, MAX_CONTENT_BYTES, MAX_DIRECTORY_SCAN_ENTRIES, MAX_EDIT_REPLACEMENTS, MAX_LIST_DEPTH, MAX_PAGED_FILE_BYTES,
     MAX_READ_LINES, MAX_SEARCH_CONTEXT, MAX_SEARCH_MATCHES, MAX_SEARCH_PAGE, MAX_SEARCH_WORK_MS
 } from './tool-protocol.js';
 
@@ -10,6 +10,7 @@ const oneOf = (...options) => value => options.includes(value);
 const boolean = value => typeof value === 'boolean';
 const path = value => typeof value === 'string';
 const content = string(MAX_CONTENT_BYTES, 0);
+const revision = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const origin = oneOf('ui', 'llm');
 const searchRows = MAX_SEARCH_MATCHES * (2 * MAX_SEARCH_CONTEXT + 1);
 const sessionId = value => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
@@ -19,6 +20,9 @@ const fileArguments = new Map([
     ['list_files', [{ path }]],
     ['list_directory', [{ path }, { depth: integer(1, MAX_LIST_DEPTH) }]],
     ['get_file_info', [{ path }]],
+    ['workspace_directory_page', [{ path }, { offset: integer(1, MAX_DIRECTORY_SCAN_ENTRIES), revision }]],
+    ['workspace_file_preview', [{ path }, { offset: integer(1, MAX_PAGED_FILE_BYTES), revision }]],
+    ['workspace_save_markdown', [{ path, content, revision }]],
     ['read_multiple_files', [{ paths: value => Array.isArray(value) && value.length >= 1 &&
         value.length <= MAX_BATCH_FILES && value.every(path) }]],
     ['write_file', [{ path, content }, { mode: oneOf('rewrite', 'append'), origin }]],
@@ -49,5 +53,7 @@ export function validWorkspaceArguments(tool, args) {
         if (Object.hasOwn(required, name)) continue;
         if (!Object.hasOwn(optional, name) || !optional[name](value)) return false;
     }
+    if ((tool === 'workspace_directory_page' || tool === 'workspace_file_preview') &&
+        (args.offset === undefined) !== (args.revision === undefined)) return false;
     return tool !== 'edit_block' || Buffer.byteLength(args.old_string) + Buffer.byteLength(args.new_string) <= MAX_CONTENT_BYTES;
 }

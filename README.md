@@ -30,6 +30,8 @@ Stage 8 增加批量读取、文件写入、追加、精确编辑、移动和搜
 
 Stage 9 直接在 Mac 本机运行受控系统命令。使用 `start_process` 启动白名单中的工具，可以逐次批准读取新输出、发送输入或终止会话。文件参数沿用已配置的读取工作区。 [Stage 9 命令白名单、审批与 WSS 日志](doc/stages/stage-09-command-sessions.md)
 
+Stage 10 在 ChatGPT 网页内提供文件预览、按需展开的目录树和 Markdown 编辑。运行 `read_file` 或 `list_directory` 打开面板，读取文件和保存修改均在 Mac 终端逐次批准。 [Stage 10 网页文件面板](doc/stages/stage-10-workspace-ui.md)
+
 ## 单窗口操作
 
 在 Mac 编译 Swift 辅助程序并选择一个前台窗口后，`remote` 可以提供截图和控件点击。 [Stage 4 编译、权限和配置](doc/stages/stage-04-desktop-control.md)

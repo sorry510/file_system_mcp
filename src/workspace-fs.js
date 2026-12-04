@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import { isAbsolute, relative } from 'node:path';
 import { ToolError, identityOf } from './tool-protocol.js';
@@ -47,6 +48,14 @@ export function checkWritePath(workspace, path) {
     if (workspace.protectedPaths.some(protectedPath => inside(protectedPath, folded) || inside(folded, protectedPath))) {
         throw new ToolError('WRITE_PATH_DENIED');
     }
+}
+
+export function revisionOf(data) {
+    return createHash('sha256').update(data).digest('hex');
+}
+
+export function isMarkdownPath(path) {
+    return /\.(md|markdown|mdown)$/i.test(path);
 }
 
 export function checkWorkspace(workspace) {

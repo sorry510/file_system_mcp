@@ -22,7 +22,7 @@ npm start
 
 | 工具 | 主要参数 | 行为 |
 | --- | --- | --- |
-| `read_multiple_files` | `paths` | 一次批准最多 8 个明确列出的路径。按输入顺序返回文字、PNG 或 JPEG 预览，单个路径失败会在该条目给出错误。 |
+| `read_multiple_files` | `paths` | 一次批准最多 8 个明确列出的路径。按输入顺序返回文字或图片预览，支持 PNG、JPEG、GIF、WebP。单个路径失败会在该条目给出错误。 |
 | `write_file` | `path`、`content`、可选 `mode` | `rewrite` 创建或整体替换文本，也是默认模式。`append` 追加给定文本，文件不存在时创建。 |
 | `edit_block` | `file_path`、`old_string`、`new_string`、可选 `expected_replacements` | 仅做精确字符串替换，默认预期一次。匹配次数不符返回 `EDIT_CONFLICT`，保留原文件。 |
 | `create_directory` | `path` | 在可写范围中创建目录及缺失的父目录，已有目录可重复调用。 |

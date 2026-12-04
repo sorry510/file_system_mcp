@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Mac 工作区</title>
+    <style>/* workspace-style */</style>
+</head>
+<body>
+    <main class="workspace" id="workspace">
+        <header class="workspace-header">
+            <h1>Mac 工作区</h1>
+            <button type="button" id="expand" hidden>展开</button>
+        </header>
+        <p id="status" class="status" role="status" aria-live="polite">等待 Mac 返回文件或目录。</p>
+        <div id="panes" class="panes" hidden>
+            <nav id="directory" aria-label="目录树" hidden>
+                <h2 id="directory-path"></h2>
+                <div id="tree"></div>
+            </nav>
+            <section class="viewer" id="viewer" aria-label="文件预览">
+                <p id="empty-preview" class="placeholder">选择文件以打开预览。</p>
+                <div id="file" hidden>
+                    <div class="file-header">
+                        <button type="button" id="back" hidden>返回目录</button>
+                        <h2 id="file-path"></h2>
+                    </div>
+                    <div class="actions" aria-label="文件操作">
+                        <button type="button" id="source" hidden>查看源码</button>
+                        <button type="button" id="edit" hidden>编辑 Markdown</button>
+                        <button type="button" id="copy" hidden>复制源码</button>
+                        <button type="button" id="restore" hidden>还原草稿</button>
+                        <button type="button" id="save" class="primary" hidden>保存</button>
+                    </div>
+                    <div id="preview" class="preview"></div>
+                    <textarea id="editor" aria-label="Markdown 源码" rows="12" spellcheck="false" hidden></textarea>
+                    <footer class="file-footer">
+                        <span id="file-detail"></span>
+                        <button type="button" id="more-file" hidden>加载更多</button>
+                    </footer>
+                </div>
+            </section>
+        </div>
+    </main>
+    <script>/* workspace-markdown */</script>
+    <script type="module">/* workspace-app */</script>
+</body>
+</html>

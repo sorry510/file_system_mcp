@@ -59,6 +59,7 @@ func newGateway(issuer *url.URL, ownerKey []byte, client oauthClient, deviceKey 
 	if agent != nil {
 		mux.HandleFunc("GET "+agentPath, agent.accept)
 		addAgentTools(server, agent)
+		addWorkspaceUI(server, agent, origin)
 	}
 	transport := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{
 		Stateless:    true,

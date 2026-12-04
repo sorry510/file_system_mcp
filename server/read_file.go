@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"image"
+	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	_ "golang.org/x/image/webp"
 )
 
 const (
@@ -43,7 +45,8 @@ func (file filePayload) validText() bool {
 }
 
 func addReadFileTool(server *mcp.Server, agent *agentRelay) {
-	tool := deviceTool(readFileTool, "Read UTF-8 text or preview a PNG or JPEG in the Mac workspace. Waits for one-time approval in the Mac terminal.", "path", true)
+	tool := deviceTool(readFileTool, "Read UTF-8 text or preview a PNG, JPEG, GIF, or WebP in the Mac workspace. Waits for one-time approval in the Mac terminal.", "path", true)
+	useWorkspaceUI(tool)
 	properties := tool.InputSchema.(map[string]any)["properties"].(map[string]any)
 	properties["offset"] = map[string]any{
 		"type": "integer", "minimum": -maxPagedFileBytes, "maximum": maxPagedFileBytes,
@@ -63,7 +66,9 @@ func addReadFileTool(server *mcp.Server, agent *agentRelay) {
 			return nil, readFileResult{}, errDeviceResult
 		}
 		if file.validText() {
-			return nil, file.readFileResult, nil
+			return &mcp.CallToolResult{Meta: mcp.Meta{
+				"workspace_partial": args.Offset != nil || args.Length != nil,
+			}}, file.readFileResult, nil
 		}
 		if file.Content != nil || !validImageFile(file.MIMEType, file.Image) {
 			return nil, readFileResult{}, errDeviceResult
@@ -75,7 +80,12 @@ func addReadFileTool(server *mcp.Server, agent *agentRelay) {
 }
 
 func validImageFile(mimeType string, data []byte) bool {
-	if (mimeType != "image/jpeg" && mimeType != "image/png") || len(data) == 0 || len(data) > maxImageFileBytes {
+	if len(data) == 0 || len(data) > maxImageFileBytes {
+		return false
+	}
+	switch mimeType {
+	case "image/jpeg", "image/png", "image/gif", "image/webp":
+	default:
 		return false
 	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))

@@ -96,7 +96,7 @@ func workspaceTool(name, description string, readOnly bool, required []string, p
 }
 
 func addBatchReadTool(server *mcp.Server, agent *agentRelay) {
-	tool := workspaceTool(readMultipleFilesTool, "Read up to eight workspace files after the Mac owner approves the listed paths. Returns UTF-8 text, PNG or JPEG previews, and per-file errors.", true,
+	tool := workspaceTool(readMultipleFilesTool, "Read up to eight workspace files after the Mac owner approves the listed paths. Returns UTF-8 text, raster image previews, and per-file errors.", true,
 		[]string{"paths"}, map[string]any{"paths": map[string]any{
 			"type": "array", "minItems": 1, "maxItems": maxBatchFiles, "items": stringSchema(1, maxPathBytes),
 		}})

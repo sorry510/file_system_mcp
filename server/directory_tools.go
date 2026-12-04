@@ -40,10 +40,11 @@ func addDirectoryTools(server *mcp.Server, agent *agentRelay) {
 		func(args pathArgs, result listFilesResult) bool { return validListResult(args.Path, 1, result) })
 
 	tool := deviceTool(listDirTool, "List a workspace directory recursively after one-time approval in the Mac terminal. Use . for the workspace itself.", "path", true)
+	useWorkspaceUI(tool)
 	properties := tool.InputSchema.(map[string]any)["properties"].(map[string]any)
 	properties["depth"] = map[string]any{
 		"type": "integer", "minimum": 1, "maximum": maxListDepth,
-		"description": "Levels to inspect (default 2). Depth 1 lists only direct contents.",
+		"description": "Levels to inspect (default 2). Use depth 1 for the interactive tree, which loads each folder on demand.",
 	}
 	addAgentTool(server, agent, tool, func(args listDirArgs, result listFilesResult) bool {
 		depth := args.Depth

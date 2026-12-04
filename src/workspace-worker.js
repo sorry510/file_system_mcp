@@ -1,22 +1,16 @@
 import { opendirSync } from 'node:fs';
-import { extname } from 'node:path';
 import {
-    MAX_BATCH_BYTES, MAX_CONTENT_BYTES, MAX_IMAGE_BYTES, MAX_LIST_ENTRIES, MAX_PAGED_FILE_BYTES, MAX_READ_LINES,
+    MAX_BATCH_BYTES, MAX_CONTENT_BYTES, MAX_LIST_ENTRIES, MAX_PAGED_FILE_BYTES, MAX_READ_LINES,
     ToolError, identityOf, pathParts
 } from './tool-protocol.js';
 import { checkWorkspace, decodeText, enterDirectory, enterWorkspace, fileErrorCode, inspect, readBytes } from './workspace-fs.js';
 import { searchWorkspace } from './workspace-search.js';
+import { directoryEntry, directoryPage, previewFile, readRaster } from './workspace-view.js';
 import { changeWorkspace, writeTools } from './workspace-write.js';
 
-const imageTypes = new Map([
-    ['.jpg', 'image/jpeg'], ['.jpeg', 'image/jpeg'], ['.png', 'image/png']
-]);
-
 function readFile(file, { path, offset, length }) {
-    const mimeType = imageTypes.get(extname(file).toLowerCase());
-    if (mimeType) {
-        return { path, mime_type: mimeType, image: readBytes(file, MAX_IMAGE_BYTES).toString('base64') };
-    }
+    const image = readRaster(file, path);
+    if (image) return image;
 
     const paged = offset !== undefined || length !== undefined;
     let content = decodeText(readBytes(file, paged ? MAX_PAGED_FILE_BYTES : MAX_CONTENT_BYTES));
@@ -59,25 +53,18 @@ function listDirectory(workspace, path, maxDepth) {
                 if (!item) return true;
                 if (scanned++ === MAX_LIST_ENTRIES) return false;
 
-                const entryPath = prefix + item.name;
-                try {
-                    pathParts(entryPath, false);
-                } catch {
+                const entry = directoryEntry(item, prefix);
+                if (!entry) {
                     skipped = true;
                     continue;
                 }
-                let type = 'other';
-                if (item.isFile()) type = 'file';
-                if (item.isDirectory()) type = 'directory';
-                if (item.isSymbolicLink()) type = 'symlink';
-                const entry = { path: entryPath, type };
                 bytes += Buffer.byteLength(JSON.stringify(entry)) + 1;
                 if (bytes > 16 * 1024) return false;
                 entries.push(entry);
-                if (type === 'directory' && depth > 1) {
+                if (entry.type === 'directory' && depth > 1) {
                     enterDirectory(item.name);
                     checkWorkspace(workspace);
-                    const completed = visit(entryPath, depth - 1);
+                    const completed = visit(entry.path, depth - 1);
                     enterDirectory('..');
                     if (identityOf(inspect('.')) !== parent) throw new ToolError('PATH_CHANGED');
                     checkWorkspace(workspace);
@@ -123,16 +110,20 @@ function run(workspace, tool, args) {
     if (tool === 'read_multiple_files') return readBatch(workspace, args.paths);
 
     const { path } = args;
-    const listing = tool === 'list_files' || tool === 'list_directory';
-    const parts = pathParts(path, tool !== 'read_file');
+    const listing = tool === 'list_files' || tool === 'list_directory' || tool === 'workspace_directory_page';
+    const parts = pathParts(path, listing || tool === 'get_file_info');
     const file = listing ? null : parts.pop() ?? '.';
     enterWorkspace(workspace, parts);
     let result;
-    if (listing) {
+    if (tool === 'workspace_directory_page') {
+        result = directoryPage(args);
+    } else if (listing) {
         const depth = tool === 'list_directory' ? args.depth ?? 2 : 1;
         result = listDirectory(workspace, path, depth);
     } else if (tool === 'get_file_info') {
         result = fileInfo(file, path);
+    } else if (tool === 'workspace_file_preview') {
+        result = previewFile(workspace, file, args);
     } else {
         result = readFile(file, args);
     }

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { approveLocally } from './approval.js';
 import { createSearchSessions, searchTools } from './search-sessions.js';
 import { ToolError, identityOf, pathParts } from './tool-protocol.js';
-import { checkWritePath, inside } from './workspace-fs.js';
+import { checkWritePath, inside, isMarkdownPath } from './workspace-fs.js';
 import { isSensitivePath } from './workspace-privacy.js';
 import { writeTools } from './workspace-write.js';
 
@@ -92,6 +92,7 @@ function requestedPath(workspace, path, allowRoot = false) {
 
 function writeRequest(workspace, tool, args) {
     if (!workspace.writable) throw new ToolError('WORKSPACE_WRITE_DISABLED');
+    if (tool === 'workspace_save_markdown' && !isMarkdownPath(args.path)) throw new ToolError('UNSUPPORTED_FILE_TYPE');
     const keys = tool === 'move_file' ? ['source', 'destination'] : [tool === 'edit_block' ? 'file_path' : 'path'];
     const details = { tool };
     const paths = {};
@@ -102,6 +103,7 @@ function writeRequest(workspace, tool, args) {
         paths[key === 'file_path' ? 'path' : key] = args[key];
     }
     details.sensitive = keys.map(key => details[key]).filter(isSensitivePath);
+    if (tool === 'workspace_save_markdown') details.bytes = Buffer.byteLength(args.content);
     if (tool === 'write_file') {
         details.mode = args.mode ?? 'rewrite';
         details.bytes = Buffer.byteLength(args.content);
@@ -138,7 +140,7 @@ export async function createWorkspaceTools(config) {
                 if (paths.length === 0) return { files: args.paths.map(path => ({ path, error: 'INVALID_PATH' })) };
                 await approveLocally({ tool, paths, sensitive: paths.filter(isSensitivePath) }, deadline, signal);
             } else {
-                const path = requestedPath(workspace, args.path, tool !== 'read_file');
+                const path = requestedPath(workspace, args.path, tool !== 'read_file' && tool !== 'workspace_file_preview');
                 await approveLocally({ tool, ...args, path, sensitive: isSensitivePath(path) }, deadline, signal);
             }
             return runWorker(workspace, tool, args, wait(deadline), signal);

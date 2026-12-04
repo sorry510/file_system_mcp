@@ -6,11 +6,11 @@ import {
 import { join } from 'node:path';
 import {
     checkWorkspace, checkWritePath, decodeText, enterDirectory, enterWorkspace, inside, inspect, inspectIfPresent,
-    readBytes, sameVersion
+    isMarkdownPath, readBytes, revisionOf, sameVersion
 } from './workspace-fs.js';
-import { MAX_PAGED_FILE_BYTES, ToolError, identityOf, pathParts } from './tool-protocol.js';
+import { MAX_CONTENT_BYTES, MAX_PAGED_FILE_BYTES, ToolError, identityOf, pathParts } from './tool-protocol.js';
 
-export const writeTools = new Set(['write_file', 'edit_block', 'move_file', 'create_directory']);
+export const writeTools = new Set(['write_file', 'edit_block', 'move_file', 'create_directory', 'workspace_save_markdown']);
 
 function assertRegular(stat) {
     if (!stat.isFile()) throw new ToolError('NOT_REGULAR_FILE');
@@ -109,6 +109,17 @@ function updateFile(workspace, tool, args) {
     return { size: writeText(workspace, target.name, before, mode === 'append' ? original + args.content : args.content), mode };
 }
 
+function saveMarkdown(workspace, { path, content, revision }) {
+    if (!isMarkdownPath(path)) throw new ToolError('UNSUPPORTED_FILE_TYPE');
+    const target = parentOf(workspace, path);
+    const before = inspect(target.name);
+    const data = readBytes(target.name, MAX_PAGED_FILE_BYTES, before);
+    if (revisionOf(data) !== revision) throw new ToolError('EDIT_CONFLICT');
+    if (data.length > MAX_CONTENT_BYTES) throw new ToolError('FILE_TOO_LARGE');
+    decodeText(data);
+    return { size: writeText(workspace, target.name, before, content), revision: revisionOf(content) };
+}
+
 function moveFile(workspace, { source, destination }) {
     const from = parentOf(workspace, source);
     const to = parentOf(workspace, destination);
@@ -162,6 +173,7 @@ function createDirectory(workspace, path) {
 }
 
 export function changeWorkspace(workspace, tool, args) {
+    if (tool === 'workspace_save_markdown') return saveMarkdown(workspace, args);
     if (tool === 'move_file') return moveFile(workspace, args);
     if (tool === 'create_directory') return createDirectory(workspace, args.path);
     return updateFile(workspace, tool, args);

@@ -63,5 +63,6 @@ Desktop Commander 参考范围是 `remote` 的命令行体验和设备本地执�
 | [7 本机授权与 Desktop Commander 兼容](stages/stage-07-desktop-commander-compatibility.md) | Stage 5 实际可连通 | 本机授权后读取文本分页或图片、查看目录和文件属性 | 源码已实现，网页版待验收 |
 | [8 文件操作与搜索](stages/stage-08-file-operations.md) | Stage 7 本机授权可用，写入需将工作区设置为具体项目目录 | 在临时工作区验证批量读取、写入、追加、精确编辑、移动和搜索，拒绝授权时无文件副作用 | 源码已实现，网页版待验收 |
 | [9 Mac 本机命令会话](stages/stage-09-command-sessions.md) | Mac CLI 正常连接，文件命令需要配置可读工作区 | 验证本机命令、危险输入拒绝、输出分页、输入、终止、断线清理和 WSS 日志 | 本地端到端通过，网页版待验收 |
+| [10 ChatGPT 网页文件面板](stages/stage-10-workspace-ui.md) | OAuth 和 Mac CLI 链路可用，已配置工作区 | 打开目录、按需预览、编辑 Markdown，并验证读写审批及并发保存冲突 | 本地端到端通过，网页版待验收 |
 
 主线是 **Stage 0 → 1 → 2 → 3 → 5**。Stage 2 完成技术闭环，Stage 3 和 Stage 5 完成个人日用版。Stage 4 通过 Mac 本机配置按需启用，仍用同一个 CLI 启停。Stage 6 包括 Registry 发布和其他扩展。

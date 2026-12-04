@@ -120,7 +120,8 @@ func (frame desktopSnapshot) valid() bool {
 
 func isDeviceAction(tool string) bool {
 	switch tool {
-	case startProcessTool, interactProcessTool, stopProcessTool, desktopClickTool, writeFileTool, editBlockTool, moveFileTool, createDirectoryTool:
+	case startProcessTool, interactProcessTool, stopProcessTool, desktopClickTool,
+		writeFileTool, editBlockTool, moveFileTool, createDirectoryTool, workspaceSaveTool:
 		return true
 	default:
 		return false

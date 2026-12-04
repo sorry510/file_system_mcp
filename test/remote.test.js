@@ -100,6 +100,9 @@ test('the remote CLI authenticates, handles calls, and reconnects over TLS', { t
         ['list_directory', { path: '.', depth: 2 }],
         ['get_file_info', { path: 'private.txt' }],
         ['read_file', { path: 'private.txt' }],
+        ['workspace_file_preview', { path: 'private.txt' }],
+        ['workspace_directory_page', { path: '.' }],
+        ['workspace_save_markdown', { path: 'writable/notes.md', content: 'different', revision: '0'.repeat(64) }],
         ['read_multiple_files', { paths: ['private.txt', 'writable/notes.txt'] }],
         ['write_file', { path: 'writable/notes.txt', content: 'different' }],
         ['write_file', { path: 'writable/notes.txt', content: 'append', mode: 'append' }],
@@ -165,6 +168,7 @@ test('a filesystem root or home-level workspace refuses file mutations', async (
             for (const [tool, args] of [
                 ['write_file', { path: 'notes.txt', content: 'updated' }],
                 ['edit_block', { file_path: 'notes.txt', old_string: 'old', new_string: 'updated' }],
+                ['workspace_save_markdown', { path: 'notes.md', content: 'updated', revision: '0'.repeat(64) }],
                 ['move_file', { source: 'notes.txt', destination: 'moved.txt' }],
                 ['create_directory', { path: 'new-directory' }]
             ]) {

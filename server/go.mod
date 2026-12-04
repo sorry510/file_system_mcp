@@ -6,6 +6,7 @@ require (
 	github.com/coder/websocket v1.8.15
 	github.com/go-oauth2/oauth2/v4 v4.6.0
 	github.com/modelcontextprotocol/go-sdk v1.9.0
+	golang.org/x/image v0.43.0
 )
 
 require (
