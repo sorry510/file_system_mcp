@@ -54,6 +54,8 @@ func addAgentTools(server *mcp.Server, agent *agentRelay) {
 		})
 	addReadFileTool(server, agent)
 	addDirectoryTools(server, agent)
+	addFileOperations(server, agent)
+	addSearchTools(server, agent)
 	task := deviceTool(runTaskTool, "Run the Mac owner's configured short task by name after one-time approval in the Mac terminal. It can change local state.", "name", false)
 	task.OutputSchema = map[string]any{
 		"type":     "object",

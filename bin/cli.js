@@ -44,7 +44,7 @@ async function main() {
     const fileEnv = values['env-file']
         ? parseEnv(readFileSync(values['env-file'], 'utf8'))
         : {};
-    const config = readRemoteConfig({ ...fileEnv, ...process.env });
+    const config = { ...readRemoteConfig({ ...fileEnv, ...process.env }), envFile: values['env-file'] };
 
     const controller = new AbortController();
     const stop = () => controller.abort();

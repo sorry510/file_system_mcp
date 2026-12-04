@@ -31,6 +31,17 @@ type readFileResult struct {
 	MIMEType string  `json:"mime_type,omitempty"`
 }
 
+type filePayload struct {
+	readFileResult
+	Image []byte `json:"image,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+
+func (file filePayload) validText() bool {
+	return file.Content != nil && file.Image == nil && file.MIMEType == "" &&
+		len(*file.Content) <= maxContentBytes && !strings.ContainsRune(*file.Content, 0)
+}
+
 func addReadFileTool(server *mcp.Server, agent *agentRelay) {
 	tool := deviceTool(readFileTool, "Read UTF-8 text or preview a PNG or JPEG in the Mac workspace. Waits for one-time approval in the Mac terminal.", "path", true)
 	properties := tool.InputSchema.(map[string]any)["properties"].(map[string]any)
@@ -47,15 +58,11 @@ func addReadFileTool(server *mcp.Server, agent *agentRelay) {
 		if err != nil {
 			return nil, readFileResult{}, err
 		}
-		var file struct {
-			readFileResult
-			Image []byte `json:"image"`
-		}
-		if err := json.Unmarshal(reply, &file); err != nil || file.Path != args.Path || !validDevicePath(file.Path, false) {
+		var file filePayload
+		if err := json.Unmarshal(reply, &file); err != nil || file.Error != "" || file.Path != args.Path || !validDevicePath(file.Path, false) {
 			return nil, readFileResult{}, errDeviceResult
 		}
-		if file.Content != nil && file.Image == nil && file.MIMEType == "" &&
-			len(*file.Content) <= maxContentBytes && !strings.ContainsRune(*file.Content, 0) {
+		if file.validText() {
 			return nil, file.readFileResult, nil
 		}
 		if file.Content != nil || !validImageFile(file.MIMEType, file.Image) {

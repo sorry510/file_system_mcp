@@ -1,0 +1,53 @@
+import {
+    MAX_BATCH_FILES, MAX_CONTENT_BYTES, MAX_EDIT_REPLACEMENTS, MAX_LIST_DEPTH, MAX_PAGED_FILE_BYTES,
+    MAX_READ_LINES, MAX_SEARCH_CONTEXT, MAX_SEARCH_MATCHES, MAX_SEARCH_PAGE, MAX_SEARCH_WORK_MS
+} from './tool-protocol.js';
+
+const integer = (min, max) => value => Number.isSafeInteger(value) && value >= min && value <= max;
+const string = (max, min = 1) => value => typeof value === 'string' && value.isWellFormed() &&
+    !value.includes('\0') && Buffer.byteLength(value) >= min && Buffer.byteLength(value) <= max;
+const oneOf = (...options) => value => options.includes(value);
+const boolean = value => typeof value === 'boolean';
+const path = value => typeof value === 'string';
+const content = string(MAX_CONTENT_BYTES, 0);
+const origin = oneOf('ui', 'llm');
+const searchRows = MAX_SEARCH_MATCHES * (2 * MAX_SEARCH_CONTEXT + 1);
+const sessionId = value => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
+
+const fileArguments = new Map([
+    ['read_file', [{ path }, { offset: integer(-MAX_PAGED_FILE_BYTES, MAX_PAGED_FILE_BYTES), length: integer(1, MAX_READ_LINES) }]],
+    ['list_files', [{ path }]],
+    ['list_directory', [{ path }, { depth: integer(1, MAX_LIST_DEPTH) }]],
+    ['get_file_info', [{ path }]],
+    ['read_multiple_files', [{ paths: value => Array.isArray(value) && value.length >= 1 &&
+        value.length <= MAX_BATCH_FILES && value.every(path) }]],
+    ['write_file', [{ path, content }, { mode: oneOf('rewrite', 'append'), origin }]],
+    ['edit_block', [{ file_path: path, old_string: string(MAX_CONTENT_BYTES), new_string: content },
+        { expected_replacements: integer(1, MAX_EDIT_REPLACEMENTS), origin }]],
+    ['move_file', [{ source: path, destination: path }]],
+    ['create_directory', [{ path }]],
+    ['start_search', [{ path, pattern: string(512) }, {
+        searchType: oneOf('files', 'content'), filePattern: string(512, 0), ignoreCase: boolean,
+        maxResults: integer(0, MAX_SEARCH_MATCHES), includeHidden: boolean, contextLines: integer(0, MAX_SEARCH_CONTEXT),
+        timeout_ms: integer(0, MAX_SEARCH_WORK_MS), earlyTermination: boolean, literalSearch: boolean, origin
+    }]],
+    ['get_more_search_results', [{ sessionId }, { offset: integer(-searchRows, searchRows), length: integer(1, MAX_SEARCH_PAGE) }]],
+    ['stop_search', [{ sessionId }]],
+    ['list_searches', [{}]]
+]);
+
+export function isWorkspaceTool(tool) {
+    return fileArguments.has(tool);
+}
+
+export function validWorkspaceArguments(tool, args) {
+    const [required, optional = {}] = fileArguments.get(tool);
+    for (const name of Object.keys(required)) {
+        if (!Object.hasOwn(args, name) || !required[name](args[name])) return false;
+    }
+    for (const [name, value] of Object.entries(args)) {
+        if (Object.hasOwn(required, name)) continue;
+        if (!Object.hasOwn(optional, name) || !optional[name](value)) return false;
+    }
+    return tool !== 'edit_block' || Buffer.byteLength(args.old_string) + Buffer.byteLength(args.new_string) <= MAX_CONTENT_BYTES;
+}

@@ -1,61 +1,16 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readSync, realpathSync } from 'node:fs';
-import { extname, isAbsolute, relative } from 'node:path';
+import { opendirSync } from 'node:fs';
+import { extname } from 'node:path';
 import {
-    MAX_CONTENT_BYTES, MAX_IMAGE_BYTES, MAX_LIST_ENTRIES, MAX_PAGED_FILE_BYTES, MAX_READ_LINES,
+    MAX_BATCH_BYTES, MAX_CONTENT_BYTES, MAX_IMAGE_BYTES, MAX_LIST_ENTRIES, MAX_PAGED_FILE_BYTES, MAX_READ_LINES,
     ToolError, identityOf, pathParts
 } from './tool-protocol.js';
+import { checkWorkspace, decodeText, enterDirectory, enterWorkspace, fileErrorCode, inspect, readBytes } from './workspace-fs.js';
+import { searchWorkspace } from './workspace-search.js';
+import { changeWorkspace, writeTools } from './workspace-write.js';
 
 const imageTypes = new Map([
     ['.jpg', 'image/jpeg'], ['.jpeg', 'image/jpeg'], ['.png', 'image/png']
 ]);
-
-function inspect(name) {
-    const stat = lstatSync(name, { bigint: true });
-    if (stat.isSymbolicLink()) throw new ToolError('PATH_SYMLINK');
-    return stat;
-}
-
-function checkWorkspace(root, rootIdentity) {
-    const current = relative(root, realpathSync.native('.'));
-    if (current === '..' || current.startsWith('../') || isAbsolute(current) ||
-        identityOf(inspect(root)) !== rootIdentity) {
-        throw new ToolError('PATH_CHANGED');
-    }
-}
-
-function enterDirectory(name) {
-    const before = inspect(name);
-    if (!before.isDirectory()) throw new ToolError('NOT_DIRECTORY');
-    process.chdir(name);
-    if (identityOf(inspect('.')) !== identityOf(before)) {
-        throw new ToolError('PATH_CHANGED');
-    }
-}
-
-function readBytes(name, limit) {
-    const before = inspect(name);
-    if (!before.isFile()) throw new ToolError('NOT_REGULAR_FILE');
-    const fd = openSync(name, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    try {
-        const opened = fstatSync(fd, { bigint: true });
-        if (!opened.isFile()) throw new ToolError('NOT_REGULAR_FILE');
-        if (identityOf(opened) !== identityOf(before)) throw new ToolError('PATH_CHANGED');
-        if (opened.size > BigInt(limit)) throw new ToolError('FILE_TOO_LARGE');
-
-        const buffer = Buffer.alloc(limit + 1);
-        let length = 0;
-        while (length < buffer.length) {
-            const amount = readSync(fd, buffer, length, buffer.length - length, null);
-            if (amount === 0) break;
-            length += amount;
-        }
-        if (length > limit) throw new ToolError('FILE_TOO_LARGE');
-        if (identityOf(inspect(name)) !== identityOf(opened)) throw new ToolError('PATH_CHANGED');
-        return buffer.subarray(0, length);
-    } finally {
-        closeSync(fd);
-    }
-}
 
 function readFile(file, { path, offset, length }) {
     const mimeType = imageTypes.get(extname(file).toLowerCase());
@@ -64,14 +19,7 @@ function readFile(file, { path, offset, length }) {
     }
 
     const paged = offset !== undefined || length !== undefined;
-    const buffer = readBytes(file, paged ? MAX_PAGED_FILE_BYTES : MAX_CONTENT_BYTES);
-    let content;
-    try {
-        content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buffer);
-        if (content.includes('\0')) throw new Error();
-    } catch {
-        throw new ToolError('INVALID_UTF8');
-    }
+    let content = decodeText(readBytes(file, paged ? MAX_PAGED_FILE_BYTES : MAX_CONTENT_BYTES));
     if (paged) {
         const lines = content.match(/[^\n]*\n|[^\n]+$/g) ?? [];
         const start = offset ?? 0;
@@ -95,7 +43,7 @@ function fileInfo(name, path) {
     };
 }
 
-function listDirectory(root, rootIdentity, path, maxDepth) {
+function listDirectory(workspace, path, maxDepth) {
     const entries = [];
     let skipped = false;
     let scanned = 0;
@@ -128,11 +76,11 @@ function listDirectory(root, rootIdentity, path, maxDepth) {
                 entries.push(entry);
                 if (type === 'directory' && depth > 1) {
                     enterDirectory(item.name);
-                    checkWorkspace(root, rootIdentity);
+                    checkWorkspace(workspace);
                     const completed = visit(entryPath, depth - 1);
                     enterDirectory('..');
                     if (identityOf(inspect('.')) !== parent) throw new ToolError('PATH_CHANGED');
-                    checkWorkspace(root, rootIdentity);
+                    checkWorkspace(workspace);
                     if (!completed) return false;
                 }
             }
@@ -145,44 +93,59 @@ function listDirectory(root, rootIdentity, path, maxDepth) {
     return { path, entries, truncated: !completed || skipped };
 }
 
-function run(root, rootIdentity, tool, options) {
-    if (identityOf(inspect('.')) !== rootIdentity) throw new ToolError('PATH_CHANGED');
-    checkWorkspace(root, rootIdentity);
-    const args = JSON.parse(options);
+function readBatch(workspace, paths) {
+    let size = 0;
+    const files = paths.map(path => {
+        try {
+            const parts = pathParts(path, false);
+            const file = parts.pop();
+            enterWorkspace(workspace, parts);
+            const result = readFile(file, { path });
+            checkWorkspace(workspace);
+            const bytes = Buffer.byteLength(JSON.stringify(result)) + 1;
+            if (size + bytes > MAX_BATCH_BYTES) throw new ToolError('BATCH_LIMIT');
+            size += bytes;
+            return result;
+        } catch (error) {
+            return { path, error: fileErrorCode(error) };
+        }
+    });
+    return { files };
+}
+
+function run(workspace, tool, args) {
+    if (identityOf(inspect('.')) !== workspace.identity) throw new ToolError('PATH_CHANGED');
+    checkWorkspace(workspace);
+    if (writeTools.has(tool)) return changeWorkspace(workspace, tool, args);
+    if (tool === 'start_search') {
+        return searchWorkspace(workspace, args, hit => process.send({ hit }), () => process.send({ ready: true }));
+    }
+    if (tool === 'read_multiple_files') return readBatch(workspace, args.paths);
+
     const { path } = args;
     const listing = tool === 'list_files' || tool === 'list_directory';
     const parts = pathParts(path, tool !== 'read_file');
     const file = listing ? null : parts.pop() ?? '.';
-    // Resolve each next component from an already verified and pinned CWD.
-    for (const part of parts) {
-        enterDirectory(part);
-        checkWorkspace(root, rootIdentity);
-    }
+    enterWorkspace(workspace, parts);
     let result;
     if (listing) {
         const depth = tool === 'list_directory' ? args.depth ?? 2 : 1;
-        result = listDirectory(root, rootIdentity, path, depth);
+        result = listDirectory(workspace, path, depth);
     } else if (tool === 'get_file_info') {
         result = fileInfo(file, path);
     } else {
         result = readFile(file, args);
     }
-    checkWorkspace(root, rootIdentity);
+    checkWorkspace(workspace);
     return result;
 }
 
-const filesystemErrors = new Map([
-    ['ENOENT', 'PATH_NOT_FOUND'],
-    ['ENOTDIR', 'NOT_DIRECTORY'],
-    ['ELOOP', 'PATH_SYMLINK'],
-    ['ENAMETOOLONG', 'INVALID_PATH'],
-    ['EACCES', 'FILE_ACCESS_DENIED'],
-    ['EPERM', 'FILE_ACCESS_DENIED']
-]);
-try {
-    const result = run(...process.argv.slice(2));
-    process.stdout.write(JSON.stringify({ result }));
-} catch (error) {
-    const code = error instanceof ToolError ? error.message : filesystemErrors.get(error.code) ?? 'FILE_IO_ERROR';
-    process.stdout.write(JSON.stringify({ error: code }));
-}
+process.once('message', ({ workspace, tool, args }) => {
+    let reply;
+    try {
+        reply = { result: run(workspace, tool, args) };
+    } catch (error) {
+        reply = { error: fileErrorCode(error) };
+    }
+    process.send(reply, () => process.disconnect());
+});

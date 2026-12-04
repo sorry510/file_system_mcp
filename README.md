@@ -26,6 +26,8 @@ Shell 中已设置的同名环境变量优先。使用 `openssl rand -hex 32` �
 
 在 Mac 的配置文件中用 `MAC_MCP_WORKSPACE` 指定一个绝对目录，启用目录、文件读取和图片预览。需要短任务时，用 `MAC_MCP_TASK_FILE` 指向本机的预设 JSON。文件、任务和窗口操作每次都在 Mac 的启动终端输入一次性验证码后执行。无交互终端时，这些调用会拒绝。 [工具与授权说明](doc/stages/stage-07-desktop-commander-compatibility.md) · [预设任务配置](doc/stages/stage-03-development-tools.md)
 
+Stage 8 增加批量读取、文件写入、追加、精确编辑、移动和搜索。通过 Mac 的 `MAC_MCP_WRITE_WORKSPACE` 选择可写的项目目录，写入仍需逐次批准。 [Stage 8 文件工具及配置](doc/stages/stage-08-file-operations.md)
+
 ## 单窗口操作
 
 在 Mac 编译 Swift 辅助程序并选择一个前台窗口后，`remote` 可以提供截图和控件点击。 [Stage 4 编译、权限和配置](doc/stages/stage-04-desktop-control.md)

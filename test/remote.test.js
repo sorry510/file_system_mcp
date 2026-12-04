@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -43,15 +43,19 @@ test('the remote CLI authenticates, handles calls, and reconnects over TLS', { t
     });
 
     const url = `wss://127.0.0.1:${server.address().port}/agent`;
-    const envFile = join(temp, 'remote.env');
+    const writable = join(temp, 'writable');
+    mkdirSync(writable);
+    const envFile = join(writable, 'remote.env');
     const task = join(temp, 'task.json');
     writeFileSync(join(temp, 'private.txt'), 'synthetic private content');
+    writeFileSync(join(writable, 'notes.txt'), 'original');
     writeFileSync(task, JSON.stringify({
         name: 'check', executable: process.execPath, args: ['-e', 'console.log("test task")'],
         cwd: temp, timeout_ms: 1_000
     }));
     writeFileSync(envFile, [
         `MAC_MCP_URL=${url}`, `MAC_MCP_DEVICE_KEY=${deviceKey}`, `MAC_MCP_WORKSPACE=${temp}`,
+        `MAC_MCP_WRITE_WORKSPACE=${writable}`,
         `MAC_MCP_TASK_FILE=${task}`, `MAC_MCP_DESKTOP_HELPER=${process.execPath}`,
         'MAC_MCP_DESKTOP_BUNDLE_ID=org.example.mcp-test', 'MAC_MCP_DESKTOP_WINDOW_TITLE=Test', ''
     ].join('\n'), { mode: 0o600 });
@@ -101,6 +105,14 @@ test('the remote CLI authenticates, handles calls, and reconnects over TLS', { t
         ['list_directory', { path: '.', depth: 2 }],
         ['get_file_info', { path: 'private.txt' }],
         ['read_file', { path: 'private.txt' }],
+        ['read_multiple_files', { paths: ['private.txt', 'writable/notes.txt'] }],
+        ['write_file', { path: 'writable/notes.txt', content: 'different' }],
+        ['write_file', { path: 'writable/notes.txt', content: 'append', mode: 'append' }],
+        ['edit_block', { file_path: 'writable/notes.txt', old_string: 'original', new_string: 'different' }],
+        ['move_file', { source: 'writable/notes.txt', destination: 'writable/moved.txt' }],
+        ['create_directory', { path: 'writable/new-dir' }],
+        ['start_search', { path: '.', pattern: 'private', searchType: 'content' }],
+        ['list_searches', {}],
         ['run_task', { name: 'check' }],
         ['desktop_snapshot', {}]
     ]) {
@@ -108,6 +120,15 @@ test('the remote CLI authenticates, handles calls, and reconnects over TLS', { t
             type: 'result', id: tool, error: { code: 'APPROVAL_REQUIRED' }
         });
     }
+    assert.deepEqual(await sendCall(first, { ...call, id: 'control-file', tool: 'write_file', args: {
+        path: 'writable/remote.env', content: ''
+    } }), { type: 'result', id: 'control-file', error: { code: 'WRITE_PATH_DENIED' } });
+    assert.deepEqual(await sendCall(first, { ...call, id: 'remote-approval', tool: 'read_multiple_files', args: {
+        paths: ['private.txt'], approval: true
+    } }), { type: 'result', id: 'remote-approval', error: { code: 'INVALID_ARGUMENTS' } });
+    assert.equal(readFileSync(join(writable, 'notes.txt'), 'utf8'), 'original');
+    assert.ok(!existsSync(join(writable, 'moved.txt')));
+    assert.ok(!existsSync(join(writable, 'new-dir')));
 
     const secondConnection = once(connected, 'ready', { signal: t.signal });
     first.close(1001);

@@ -3,8 +3,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
 import { createDesktop, DESKTOP_CLICK, DESKTOP_SNAPSHOT, readDesktopConfig } from './desktop.js';
 import { loadTask, runTask } from './task.js';
-import { MAX_LIST_DEPTH, MAX_MESSAGE_BYTES, MAX_PAGED_FILE_BYTES, MAX_READ_LINES, ToolError } from './tool-protocol.js';
-import { loadWorkspace, workspaceCall } from './workspace.js';
+import { MAX_MESSAGE_BYTES, ToolError } from './tool-protocol.js';
+import { isWorkspaceTool, validWorkspaceArguments } from './workspace-arguments.js';
+import { createWorkspaceTools } from './workspace.js';
 
 export function readRemoteConfig(env) {
     const url = URL.parse(env.MAC_MCP_URL ?? '');
@@ -18,14 +19,15 @@ export function readRemoteConfig(env) {
     }
 
     return {
-        url, deviceKey, workspacePath: env.MAC_MCP_WORKSPACE, taskFile: env.MAC_MCP_TASK_FILE,
+        url, deviceKey, workspacePath: env.MAC_MCP_WORKSPACE, writablePath: env.MAC_MCP_WRITE_WORKSPACE,
+        taskFile: env.MAC_MCP_TASK_FILE,
         desktop: readDesktopConfig(env)
     };
 }
 
 export async function runRemote(config, signal) {
     const probeMarker = randomUUID();
-    const workspace = await loadWorkspace(config.workspacePath);
+    const workspace = await createWorkspaceTools(config);
     const task = await loadTask(config.taskFile);
     const desktop = createDesktop(config.desktop);
     const calls = createCallResponder({ probeMarker, workspace, task, desktop });
@@ -35,6 +37,7 @@ export async function runRemote(config, signal) {
         while (!signal.aborted) {
             const wasConnected = await connect(config, probeMarker, calls.respond, signal);
             desktop.close();
+            workspace.close();
             if (signal.aborted) return;
             if (wasConnected) retryDelay = 1_000;
 
@@ -49,6 +52,7 @@ export async function runRemote(config, signal) {
         }
     } finally {
         desktop.close();
+        workspace.close();
         await calls.waitForIdle();
     }
 }
@@ -143,23 +147,10 @@ function connect({ url, deviceKey }, probeMarker, respond, signal) {
 
 const toolArguments = new Map([
     ['mac_ping', []],
-    ['read_file', ['path']],
-    ['list_files', ['path']],
-    ['list_directory', ['path']],
-    ['get_file_info', ['path']],
     ['run_task', ['name']],
     [DESKTOP_SNAPSHOT, []],
     [DESKTOP_CLICK, ['snapshot_id', 'control_id']]
 ]);
-
-function validFileOption(tool, name, value) {
-    if (!Number.isSafeInteger(value)) return false;
-    if (tool === 'read_file') {
-        if (name === 'offset') return Math.abs(value) <= MAX_PAGED_FILE_BYTES;
-        return name === 'length' && value >= 1 && value <= MAX_READ_LINES;
-    }
-    return tool === 'list_directory' && name === 'depth' && value >= 1 && value <= MAX_LIST_DEPTH;
-}
 
 function createCallResponder({ probeMarker, workspace, task, desktop }) {
     let pending;
@@ -173,7 +164,7 @@ function createCallResponder({ probeMarker, workspace, task, desktop }) {
         if (call.tool === DESKTOP_SNAPSHOT || call.tool === DESKTOP_CLICK) {
             return desktop.call(call.tool, call.args, call.expires_at, signal);
         }
-        return workspaceCall(workspace, call.tool, call.args, call.expires_at, signal);
+        return workspace.call(call.tool, call.args, call.expires_at, signal);
     }
 
     return {
@@ -185,15 +176,15 @@ function createCallResponder({ probeMarker, workspace, task, desktop }) {
             if (call.expires_at <= Date.now() || signal.aborted) return failure('CALL_EXPIRED');
 
             const expected = toolArguments.get(call.tool);
-            if (!expected) return failure('UNSUPPORTED_TOOL');
+            const fileTool = isWorkspaceTool(call.tool);
+            if (!expected && !fileTool) return failure('UNSUPPORTED_TOOL');
             if (!call.args || typeof call.args !== 'object' || Array.isArray(call.args)) {
                 return failure('INVALID_ARGUMENTS');
             }
-            if (expected.some(name => !Object.hasOwn(call.args, name) || typeof call.args[name] !== 'string') ||
-                Object.keys(call.args).some(name => !expected.includes(name) &&
-                    !validFileOption(call.tool, name, call.args[name]))) {
-                return failure('INVALID_ARGUMENTS');
-            }
+            const valid = fileTool ? validWorkspaceArguments(call.tool, call.args) :
+                Object.keys(call.args).length === expected.length &&
+                expected.every(name => Object.hasOwn(call.args, name) && typeof call.args[name] === 'string');
+            if (!valid) return failure('INVALID_ARGUMENTS');
             if (pending) return failure('DEVICE_BUSY');
 
             // One execution slot is shared by the current socket and its replacements.

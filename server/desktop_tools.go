@@ -119,5 +119,10 @@ func (frame desktopSnapshot) valid() bool {
 }
 
 func isDeviceAction(tool string) bool {
-	return tool == runTaskTool || tool == desktopClickTool
+	switch tool {
+	case runTaskTool, desktopClickTool, writeFileTool, editBlockTool, moveFileTool, createDirectoryTool:
+		return true
+	default:
+		return false
+	}
 }

@@ -25,6 +25,7 @@ const (
 	taskCallWait    = 15 * time.Second
 	desktopCallWait = 8 * time.Second
 	approvalWait    = 20 * time.Second
+	maxDeviceArgs   = 60 << 10
 )
 
 type deviceError string
@@ -202,6 +203,10 @@ func (a *agentRelay) call(ctx context.Context, tool string, args any) (json.RawM
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	wireArgs, err := json.Marshal(args)
+	if err != nil || len(wireArgs) > maxDeviceArgs {
+		return nil, deviceError("INVALID_ARGUMENTS")
+	}
 	a.mu.Lock()
 	session := a.current
 	if session == nil || session.conn == nil || session.ctx.Err() != nil {
@@ -229,7 +234,7 @@ func (a *agentRelay) call(ctx context.Context, tool string, args any) (json.RawM
 	call := &deviceCall{
 		id:       callID(ctx),
 		tool:     tool,
-		args:     args,
+		args:     json.RawMessage(wireArgs),
 		deadline: time.Now().Add(timeout),
 		reply:    make(chan agentMessage, 1),
 	}
@@ -296,6 +301,8 @@ func (message agentMessage) payload() (json.RawMessage, error) {
 			"APPROVAL_REQUIRED", "APPROVAL_DENIED", "APPROVAL_TIMEOUT",
 			"WORKSPACE_DISABLED", "INVALID_PATH", "PATH_NOT_FOUND", "PATH_SYMLINK", "PATH_CHANGED",
 			"NOT_DIRECTORY", "NOT_REGULAR_FILE", "FILE_TOO_LARGE", "INVALID_UTF8", "FILE_ACCESS_DENIED", "FILE_IO_ERROR",
+			"WORKSPACE_WRITE_DISABLED", "WRITE_PATH_DENIED", "UNSUPPORTED_FILE_TYPE", "PATH_HARDLINK", "EDIT_CONFLICT", "DESTINATION_EXISTS", "CROSS_DEVICE_MOVE",
+			"SENSITIVE_PATH", "INVALID_SEARCH_PATTERN", "SEARCH_NOT_FOUND", "SEARCH_SESSION_LIMIT",
 			"TASK_DISABLED", "TASK_NOT_FOUND", "TASK_START_FAILED",
 			"DESKTOP_DISABLED", "DESKTOP_HELPER_FAILED", "DESKTOP_SESSION_INACTIVE",
 			"SCREEN_PERMISSION_DENIED", "ACCESSIBILITY_PERMISSION_DENIED", "WINDOW_UNAVAILABLE", "WINDOW_CHANGED",
