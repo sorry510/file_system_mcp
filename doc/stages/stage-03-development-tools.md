@@ -10,7 +10,7 @@ Stage 3 复用 Stage 2 的 OAuth 和设备通道。Mac 在本机配置一个授�
 
 | 工具 | 范围 | 输出 |
 | --- | --- | --- |
-| `read_file(path)` | 工作区内的普通 UTF-8 文本，最大 8 KiB | `path` 和 `content` |
+| `read_file(path)` | 工作区文件读取，文本支持分页 | `path` 和 `content`，[各格式和续读参数](stage-07-desktop-commander-compatibility.md) |
 | `list_files(path)` | 只列一层，用 `.` 查看工作区根目录，最多扫描 64 个条目 | `path`、`entries` 和 `truncated` |
 
 ## Mac 配置

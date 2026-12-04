@@ -59,7 +59,7 @@ export async function runRemote(config, signal) {
     }
 }
 
-const toolProtocolVersion = 2;
+const toolProtocolVersion = 3;
 
 function connect({ url, deviceKey }, probeMarker, respond, signal) {
     return new Promise((resolve, reject) => {

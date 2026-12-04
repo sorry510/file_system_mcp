@@ -112,7 +112,7 @@ func addWorkspaceUI(server *mcp.Server, agent *agentRelay, origin string) {
 	addWorkspaceUITool(server, agent, pageTool(workspaceDirectoryTool,
 		"Load one page of a Mac workspace folder.", maxDirectoryScanEntries), "Directory loaded.", validWorkspaceDirectory)
 	addWorkspaceUITool(server, agent, pageTool(workspacePreviewTool,
-		"Preview a Mac file in the workspace panel.", maxPagedFileBytes), "File preview loaded.", validWorkspacePreview)
+		"Preview a Mac file in the workspace panel.", maxFileOffset), "File preview loaded.", validWorkspacePreview)
 	addWorkspaceUITool(server, agent, workspaceTool(workspaceSaveTool,
 		"Save an existing workspace Markdown file if its revision still matches.",
 		false, []string{"path", "content", "revision"}, map[string]any{
@@ -169,8 +169,8 @@ func validWorkspacePreview(args workspacePageArgs, result workspacePreview) bool
 		return args.Offset == 0 && result.Offset == nil && result.Size == nil && !result.Editable &&
 			result.Revision == "" && validImageFile(result.MIMEType, result.Image)
 	}
-	return result.validText() && result.Offset != nil && *result.Offset == args.Offset &&
-		result.Size != nil && *result.Size >= args.Offset+len(*result.Content) && *result.Size <= maxPagedFileBytes &&
+	return result.validText() && len(*result.Content) <= maxContentBytes && result.Offset != nil && *result.Offset == args.Offset &&
+		result.Size != nil && *result.Size >= args.Offset+len(*result.Content) && *result.Size <= maxFileOffset &&
 		(len(*result.Content) > 0 || *result.Size == 0) && (!result.Editable || *result.Size <= maxContentBytes) &&
 		workspaceRevisionPattern.MatchString(result.Revision) && (args.Revision == "" || args.Revision == result.Revision)
 }

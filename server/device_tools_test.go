@@ -33,7 +33,8 @@ func TestStage3ThroughGateway(t *testing.T) {
 	writeStage3File(t, filepath.Join(workspace, notePath), note)
 	writeStage3File(t, filepath.Join(workspace, "notes", "deeper", "entry.txt"), "entry")
 	writeStage3File(t, filepath.Join(workspace, "paged.txt"), strings.Repeat("正文\r\n", 1200)+"首\r\n末尾")
-	writeStage3File(t, filepath.Join(workspace, "large.txt"), strings.Repeat("x", maxContentBytes+1))
+	large := strings.Repeat(strings.Repeat("界", 256)+"\r\n", 1400) + strings.Repeat("🙂", maxTextReadBytes/3) + "末尾"
+	writeStage3File(t, filepath.Join(workspace, "large.txt"), large)
 	writeStage3File(t, filepath.Join(workspace, "binary"), "\xff")
 	jpegFile := writeDesktopJPEG(t, filepath.Join(workspace, "preview.jpg"), 1)
 	var pngFile bytes.Buffer
@@ -115,7 +116,41 @@ func TestStage3ThroughGateway(t *testing.T) {
 			t.Fatalf("MCP image preview did not match %s", fixture.path)
 		}
 	}
-	requireToolError(t, call(readFileTool, "path", "invalid.png"), "INVALID_DEVICE_RESULT")
+	var assembled strings.Builder
+	options := map[string]any{"path": "large.txt"}
+	for page := 0; ; page++ {
+		if page > 32 {
+			t.Fatal("large file did not reach EOF")
+		}
+		got := stage3Result[readFileResult](t, callDeviceTool(ctx, session, readFileTool, options))
+		if got.Content == nil || got.FileRevision == "" {
+			t.Fatal("a large file page did not return text and a revision")
+		}
+		assembled.WriteString(*got.Content)
+		if !got.HasMore {
+			break
+		}
+		if got.NextCursor == nil {
+			t.Fatal("a partial page did not return a cursor")
+		}
+		options["cursor"] = *got.NextCursor
+		options["revision"] = got.FileRevision
+	}
+	if assembled.String() != large {
+		t.Fatal("assembled large file differed from the original bytes")
+	}
+	requireToolError(t, callDeviceTool(ctx, session, readFileTool, map[string]any{
+		"path": "large.txt", "cursor": 0, "revision": strings.Repeat("0", 64),
+	}), "PATH_CHANGED")
+	requireToolError(t, call(readFileTool, "path", "invalid.png"), "INVALID_IMAGE")
+	binary := stage3Result[readFileResult](t, call(readFileTool, "path", "binary"))
+	if binary.Format != "binary" {
+		t.Fatal("read_file did not identify binary content")
+	}
+	dir := stage3Result[readFileResult](t, call(readFileTool, "path", "notes"))
+	if dir.Format != "directory" || dir.Content == nil || !strings.Contains(*dir.Content, "notes/指南.txt") {
+		t.Fatal("read_file did not return a directory listing")
+	}
 	info := stage3Result[fileInfoResult](t, call(fileInfoTool, "path", notePath))
 	if info.Path != notePath || info.Type != "file" || info.Size == nil || *info.Size != int64(len(note)) {
 		t.Fatalf("unexpected file metadata: %#v", info)
@@ -147,6 +182,17 @@ func TestStage3ThroughGateway(t *testing.T) {
 	if len(many.Entries) != maxListEntries || many.Truncated == nil || !*many.Truncated {
 		t.Fatalf("the directory entry limit was not applied: %d entries", len(many.Entries))
 	}
+	dirPage := stage3Result[listFilesResult](t, callDeviceTool(ctx, session, listDirTool, map[string]any{"path": "many", "depth": 1}))
+	if dirPage.ListNextOffset == nil || dirPage.ListRevision == "" {
+		t.Fatal("truncated directory has no continuation")
+	}
+	dirTail := stage3Result[listFilesResult](t, callDeviceTool(ctx, session, listDirTool, map[string]any{
+		"path": "many", "depth": 1, "offset": *dirPage.ListNextOffset, "revision": dirPage.ListRevision,
+	}))
+	if len(dirTail.Entries) == 0 || *dirTail.Truncated ||
+		dirPage.Entries[len(dirPage.Entries)-1].Path >= dirTail.Entries[0].Path {
+		t.Fatal("continued directory listing overlapped or missed its final page")
+	}
 	for _, check := range []struct {
 		tool string
 		path string
@@ -157,11 +203,8 @@ func TestStage3ThroughGateway(t *testing.T) {
 		{readFileTool, "link", "PATH_SYMLINK"},
 		{readFileTool, "folder-link/outside.txt", "PATH_SYMLINK"},
 		{listFilesTool, "folder-link", "PATH_SYMLINK"},
-		{readFileTool, "notes", "NOT_REGULAR_FILE"},
 		{listFilesTool, notePath, "NOT_DIRECTORY"},
 		{readFileTool, "missing", "PATH_NOT_FOUND"},
-		{readFileTool, "large.txt", "FILE_TOO_LARGE"},
-		{readFileTool, "binary", "INVALID_UTF8"},
 	} {
 		t.Run(check.tool+" "+check.code, func(t *testing.T) {
 			requireToolError(t, call(check.tool, "path", check.path), check.code)

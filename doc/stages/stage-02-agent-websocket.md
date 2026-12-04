@@ -29,7 +29,7 @@ npm ci
 
 | 方向 | `type` | 字段与含义 |
 | --- | --- | --- |
-| Mac → 网关 | `ready` | CLI 可以接收调用。`tool_protocol_version: 2` 表示支持当前工具协议，`native_commands: true` 表示使用本机命令白名单 |
+| Mac → 网关 | `ready` | CLI 可以接收调用。`tool_protocol_version: 3` 表示支持含文件分页和结构化文档操作的工具协议，`native_commands: true` 表示使用本机命令白名单 |
 | 网关 → Mac | `call` | `id`（非空字符串，最多 128 字符）、`tool`、`args`、`expires_at` |
 | Mac → 网关 | `result` | 同一 `id`，附成功数据 `result` 或失败原因 `error.code` |
 | Mac → 网关 | `log` | Stage 9 命令会话状态与输出进度。字段为 `log.event`、`log.pid`、`log.status` 和 `log.output_bytes` |

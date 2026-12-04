@@ -1,106 +1,108 @@
 import { opendirSync } from 'node:fs';
 import {
-    MAX_BATCH_BYTES, MAX_CONTENT_BYTES, MAX_LIST_ENTRIES, MAX_PAGED_FILE_BYTES, MAX_READ_LINES,
-    ToolError, identityOf, pathParts
+    MAX_BATCH_BYTES, MAX_DIRECTORY_SCAN_ENTRIES, MAX_LIST_ENTRIES, ToolError, identityOf, pathParts
 } from './tool-protocol.js';
-import { checkWorkspace, decodeText, enterDirectory, enterWorkspace, fileErrorCode, inspect, readBytes } from './workspace-fs.js';
+import { checkWorkspace, enterDirectory, enterWorkspace, fileErrorCode, inspect, revisionOf, sameVersion } from './workspace-fs.js';
+import { describeFile, readLocalFile, readURLFile } from './workspace-read.js';
 import { searchWorkspace } from './workspace-search.js';
-import { directoryEntry, directoryPage, previewFile, readRaster } from './workspace-view.js';
+import { directoryEntry, directoryPage, previewFile } from './workspace-view.js';
 import { changeWorkspace, writeTools } from './workspace-write.js';
 
-function readFile(file, { path, offset, length }) {
-    const image = readRaster(file, path);
-    if (image) return image;
-
-    const paged = offset !== undefined || length !== undefined;
-    let content = decodeText(readBytes(file, paged ? MAX_PAGED_FILE_BYTES : MAX_CONTENT_BYTES));
-    if (paged) {
-        const lines = content.match(/[^\n]*\n|[^\n]+$/g) ?? [];
-        const start = offset ?? 0;
-        content = (start < 0
-            ? lines.slice(-Math.min(-start, MAX_READ_LINES))
-            : lines.slice(start, start + (length ?? MAX_READ_LINES))).join('');
-        if (Buffer.byteLength(content) > MAX_CONTENT_BYTES) throw new ToolError('FILE_TOO_LARGE');
-    }
-    return { path, content };
-}
-
-function fileInfo(name, path) {
-    const stat = inspect(name);
-    return {
-        path,
-        type: stat.isDirectory() ? 'directory' : stat.isFile() ? 'file' : 'other',
-        size: Number(stat.size),
-        created_at: stat.birthtime.toISOString(),
-        modified_at: stat.mtime.toISOString(),
-        permissions: (stat.mode & 0o777n).toString(8).padStart(3, '0')
-    };
-}
-
-function listDirectory(workspace, path, maxDepth) {
+function listDirectory(workspace, path, maxDepth, { offset = 0, revision } = {}) {
     const entries = [];
     let skipped = false;
+    let limited = false;
     let scanned = 0;
-    let bytes = 0;
+    const versions = [];
 
     function visit(path, depth) {
-        const parent = identityOf(inspect('.'));
+        const before = inspect('.');
+        versions.push(identityOf(before) + ':' + before.mtimeNs + ':' + before.ctimeNs);
         const prefix = path === '.' ? '' : `${path}/`;
         const directory = opendirSync('.');
         try {
             for (;;) {
                 const item = directory.readSync();
                 if (!item) return true;
-                if (scanned++ === MAX_LIST_ENTRIES) return false;
+                if (scanned++ === MAX_DIRECTORY_SCAN_ENTRIES) {
+                    limited = true;
+                    return false;
+                }
 
                 const entry = directoryEntry(item, prefix);
                 if (!entry) {
                     skipped = true;
                     continue;
                 }
-                bytes += Buffer.byteLength(JSON.stringify(entry)) + 1;
-                if (bytes > 16 * 1024) return false;
                 entries.push(entry);
                 if (entry.type === 'directory' && depth > 1) {
                     enterDirectory(item.name);
                     checkWorkspace(workspace);
                     const completed = visit(entry.path, depth - 1);
                     enterDirectory('..');
-                    if (identityOf(inspect('.')) !== parent) throw new ToolError('PATH_CHANGED');
+                    if (!sameVersion(inspect('.'), before)) throw new ToolError('PATH_CHANGED');
                     checkWorkspace(workspace);
                     if (!completed) return false;
                 }
             }
         } finally {
             directory.closeSync();
+            if (!sameVersion(inspect('.'), before)) throw new ToolError('PATH_CHANGED');
         }
     }
 
-    const completed = visit(path, maxDepth);
-    return { path, entries, truncated: !completed || skipped };
+    visit(path, maxDepth);
+    entries.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
+    versions.sort();
+    const currentRevision = revisionOf(JSON.stringify([path, maxDepth, versions, entries]));
+    if (revision !== undefined && revision !== currentRevision) throw new ToolError('PATH_CHANGED');
+    if (offset > 0 && offset >= entries.length) throw new ToolError('INVALID_ARGUMENTS');
+    const page = [];
+    let bytes = 0;
+    for (const entry of entries.slice(offset, offset + MAX_LIST_ENTRIES)) {
+        bytes += Buffer.byteLength(JSON.stringify(entry)) + 1;
+        if (bytes > 16 * 1024) break;
+        page.push(entry);
+    }
+    const next = offset + page.length;
+    const remaining = next < entries.length;
+    return {
+        path, entries: page, revision: currentRevision, truncated: remaining || limited || skipped,
+        next_offset: remaining ? next : undefined
+    };
 }
 
-function readBatch(workspace, paths) {
+function readWorkspaceFile(workspace, name, args) {
+    if (!inspect(name).isDirectory()) return readLocalFile(name, args);
+    enterDirectory(name);
+    checkWorkspace(workspace);
+    const { entries, truncated } = listDirectory(workspace, args.path, 1);
+    const content = entries.map(entry => '[' + entry.type + '] ' + entry.path).join('\n');
+    return { path: args.path, content, format: 'directory', directory_truncated: truncated || undefined };
+}
+
+async function readBatch(workspace, paths) {
     let size = 0;
-    const files = paths.map(path => {
+    const files = [];
+    for (const path of paths) {
         try {
-            const parts = pathParts(path, false);
-            const file = parts.pop();
+            const parts = pathParts(path, true);
+            const file = parts.pop() ?? '.';
             enterWorkspace(workspace, parts);
-            const result = readFile(file, { path });
+            const result = await readWorkspaceFile(workspace, file, { path });
             checkWorkspace(workspace);
             const bytes = Buffer.byteLength(JSON.stringify(result)) + 1;
             if (size + bytes > MAX_BATCH_BYTES) throw new ToolError('BATCH_LIMIT');
             size += bytes;
-            return result;
+            files.push(result);
         } catch (error) {
-            return { path, error: fileErrorCode(error) };
+            files.push({ path, error: fileErrorCode(error) });
         }
-    });
+    }
     return { files };
 }
 
-function run(workspace, tool, args) {
+async function run(workspace, tool, args) {
     if (identityOf(inspect('.')) !== workspace.identity) throw new ToolError('PATH_CHANGED');
     checkWorkspace(workspace);
     if (writeTools.has(tool)) return changeWorkspace(workspace, tool, args);
@@ -108,10 +110,11 @@ function run(workspace, tool, args) {
         return searchWorkspace(workspace, args, hit => process.send({ hit }), () => process.send({ ready: true }));
     }
     if (tool === 'read_multiple_files') return readBatch(workspace, args.paths);
+    if (tool === 'read_file' && args.isUrl) return readURLFile(args);
 
     const { path } = args;
     const listing = tool === 'list_files' || tool === 'list_directory' || tool === 'workspace_directory_page';
-    const parts = pathParts(path, listing || tool === 'get_file_info');
+    const parts = pathParts(path, listing || tool === 'get_file_info' || tool === 'read_file');
     const file = listing ? null : parts.pop() ?? '.';
     enterWorkspace(workspace, parts);
     let result;
@@ -119,22 +122,22 @@ function run(workspace, tool, args) {
         result = directoryPage(args);
     } else if (listing) {
         const depth = tool === 'list_directory' ? args.depth ?? 2 : 1;
-        result = listDirectory(workspace, path, depth);
+        result = listDirectory(workspace, path, depth, args);
     } else if (tool === 'get_file_info') {
-        result = fileInfo(file, path);
+        result = await describeFile(file, path);
     } else if (tool === 'workspace_file_preview') {
-        result = previewFile(workspace, file, args);
+        result = await previewFile(workspace, file, args);
     } else {
-        result = readFile(file, args);
+        result = await readWorkspaceFile(workspace, file, args);
     }
     checkWorkspace(workspace);
     return result;
 }
 
-process.once('message', ({ workspace, tool, args }) => {
+process.once('message', async ({ workspace, tool, args }) => {
     let reply;
     try {
-        reply = { result: run(workspace, tool, args) };
+        reply = { result: await run(workspace, tool, args) };
     } catch (error) {
         reply = { error: fileErrorCode(error) };
     }

@@ -1,9 +1,12 @@
 import { opendirSync } from 'node:fs';
 import { basename, join, matchesGlob } from 'node:path';
-import { checkWorkspace, decodeText, enterDirectory, enterWorkspace, inspect, readBytes } from './workspace-fs.js';
+import ignore from 'ignore';
+import { checkWorkspace, enterDirectory, enterWorkspace, inspect, readBytes } from './workspace-fs.js';
 import { isSensitiveLine, isSensitivePath } from './workspace-privacy.js';
+import { isBinary, isPDF, officeKind } from './workspace-read.js';
+import { readTextData } from './workspace-text.js';
 import {
-    MAX_PAGED_FILE_BYTES, MAX_SEARCH_CONTEXT, MAX_SEARCH_MATCHES, ToolError, identityOf, pathParts
+    MAX_SEARCH_CONTEXT, MAX_SEARCH_MATCHES, ToolError, identityOf, pathParts
 } from './tool-protocol.js';
 
 const maxScannedEntries = 10_000;
@@ -23,6 +26,15 @@ function matcher(pattern, ignoreCase, literal) {
     }
 }
 
+function nameMatcher(pattern, ignoreCase, literal) {
+    const key = ignoreCase ? pattern.toLowerCase() : pattern;
+    const normalize = value => ignoreCase ? value.toLowerCase() : value;
+    if (!literal && /\[(?![^\]]+\])/.test(key)) throw new ToolError('INVALID_SEARCH_PATTERN');
+    if (!literal && /[*?\[\]{}]/.test(key)) return value => matchesGlob(normalize(value), key);
+    if (/\.[a-z0-9]+$/i.test(key)) return value => normalize(value) === key;
+    return value => normalize(value).includes(key);
+}
+
 function pathFilter(pattern, ignoreCase) {
     const globs = (ignoreCase ? pattern?.toLowerCase() : pattern)?.split('|').map(glob => glob.trim()).filter(Boolean) ?? [];
     const include = globs.filter(glob => !glob.startsWith('!'));
@@ -34,7 +46,28 @@ function pathFilter(pattern, ignoreCase) {
     };
 }
 
-export function searchWorkspace(workspace, args, emit, ready) {
+function directoryRules(prefix) {
+    const rules = ignore({ ignorecase: false });
+    for (const name of ['.gitignore', '.ignore', '.rgignore']) {
+        try {
+            rules.add(readTextData(readBytes(name, 64 * 1024)));
+        } catch (error) {
+            if (error?.code !== 'ENOENT' && !(error instanceof ToolError)) throw error;
+        }
+    }
+    return { prefix, rules };
+}
+
+function ignored(rules, path) {
+    let excluded = false;
+    for (const { prefix, rules: matcher } of rules) {
+        const status = matcher.test(path.slice(prefix.length));
+        if (status.ignored || status.unignored) excluded = status.ignored;
+    }
+    return excluded;
+}
+
+export async function searchWorkspace(workspace, args, emit, ready) {
     const parts = pathParts(args.path, true);
     const leaf = parts.pop() ?? '.';
     enterWorkspace(workspace, parts);
@@ -43,9 +76,10 @@ export function searchWorkspace(workspace, args, emit, ready) {
     if (!explicitFile && !target.isDirectory()) throw new ToolError('NOT_REGULAR_FILE');
     if (!explicitFile && isSensitivePath(join(workspace.root, args.path))) throw new ToolError('SENSITIVE_PATH');
     const ignoreCase = args.ignoreCase ?? true;
-    const test = matcher(args.pattern, ignoreCase, args.literalSearch ?? false);
     const filter = pathFilter(args.filePattern, ignoreCase);
     const byName = (args.searchType ?? 'files') === 'files';
+    const literal = args.literalSearch ?? false;
+    const test = byName ? nameMatcher(args.pattern, ignoreCase, literal) : matcher(args.pattern, ignoreCase, literal);
     const earlyTermination = args.earlyTermination ?? byName;
     const contextLines = args.contextLines ?? MAX_SEARCH_CONTEXT;
     const maxMatches = args.maxResults || MAX_SEARCH_MATCHES;
@@ -61,13 +95,14 @@ export function searchWorkspace(workspace, args, emit, ready) {
         return outcome !== undefined;
     }
 
-    function scanFile(file, name, stat) {
+    async function scanFile(file, name, stat) {
         if (stat.nlink !== 1n) {
             if (explicitFile) throw new ToolError('PATH_HARDLINK');
             return;
         }
         if (byName) {
-            if (!test(name)) return;
+            const relative = args.path === '.' ? file : file.slice(args.path.length + 1);
+            if (!test(args.pattern.includes('/') && !explicitFile ? relative : name)) return;
             emit({ type: 'file', file });
             matches++;
             const exact = ignoreCase ? name.toLowerCase() === args.pattern.toLowerCase() : name === args.pattern;
@@ -75,7 +110,9 @@ export function searchWorkspace(workspace, args, emit, ready) {
             else if (matches >= maxMatches) outcome = 'max_results';
             return;
         }
-        if (stat.size > MAX_PAGED_FILE_BYTES) {
+        const kind = officeKind(name);
+        if (isPDF(name) || (kind && !explicitFile && !/\.(?:xlsx?|xlsm|docx)\b/i.test(args.filePattern ?? ''))) return;
+        if (stat.size > maxScannedBytes) {
             if (explicitFile) throw new ToolError('FILE_TOO_LARGE');
             incomplete = true;
             return;
@@ -85,9 +122,17 @@ export function searchWorkspace(workspace, args, emit, ready) {
             outcome = 'partial';
             return;
         }
-        const text = decodeText(readBytes(name, MAX_PAGED_FILE_BYTES, stat));
+        const bytes = readBytes(name, maxScannedBytes, stat);
+        let text;
+        if (kind) {
+            const { officeSearchText } = await import('./workspace-office.js');
+            text = await officeSearchText(kind, bytes);
+        } else {
+            if (isBinary(bytes.subarray(0, 4096))) return;
+            text = readTextData(bytes);
+        }
         if (!explicitFile && /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(text)) return;
-        const lines = text.split(/\r?\n/);
+        const lines = text.split(/\r\n|\r|\n/);
         if (lines.at(-1) === '') lines.pop();
         const resultLines = new Map();
         for (let index = 0; index < lines.length && !done(); index++) {
@@ -107,7 +152,8 @@ export function searchWorkspace(workspace, args, emit, ready) {
         }
     }
 
-    function walk(filePath, underRoot) {
+    async function walk(filePath, underRoot, inheritedRules = []) {
+        const ignoreRules = [...inheritedRules, directoryRules(underRoot ? underRoot + '/' : '')];
         const directory = opendirSync('.');
         const parent = identityOf(inspect('.'));
         try {
@@ -127,11 +173,12 @@ export function searchWorkspace(workspace, args, emit, ready) {
                     isSensitivePath(join(workspace.root, file))) continue;
                 try {
                     pathParts(file, false);
+                    if (ignored(ignoreRules, relativePath + (entry.isDirectory() ? '/' : ''))) continue;
                     if (entry.isDirectory()) {
                         enterDirectory(entry.name);
                         try {
                             checkWorkspace(workspace);
-                            walk(file, relativePath);
+                            await walk(file, relativePath, ignoreRules);
                         } finally {
                             try {
                                 enterDirectory('..');
@@ -142,7 +189,7 @@ export function searchWorkspace(workspace, args, emit, ready) {
                             }
                         }
                     } else if (entry.isFile() && filter(relativePath)) {
-                        scanFile(file, entry.name, inspect(entry.name));
+                        await scanFile(file, entry.name, inspect(entry.name));
                     }
                 } catch (error) {
                     if (error instanceof ToolError && error.message === 'PATH_CHANGED') throw error;
@@ -156,11 +203,11 @@ export function searchWorkspace(workspace, args, emit, ready) {
 
     if (explicitFile && target.nlink !== 1n) throw new ToolError('PATH_HARDLINK');
     ready();
-    if (explicitFile) scanFile(args.path, leaf, target);
+    if (explicitFile) await scanFile(args.path, leaf, target);
     else {
         enterDirectory(leaf);
         checkWorkspace(workspace);
-        walk(args.path, '');
+        await walk(args.path, '');
     }
     checkWorkspace(workspace);
     return { outcome: outcome ?? (incomplete ? 'partial' : 'completed') };

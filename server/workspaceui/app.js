@@ -117,6 +117,17 @@ async function callTool(name, args) {
     return result._meta.workspace;
 }
 
+function fileToolResult(result, request) {
+    if (result?.isError) throw new Error(result.content?.[0]?.text);
+    const data = result?.structuredContent;
+    if (typeof data?.path !== 'string') throw new Error('INVALID_RESULT');
+    const images = result.content?.filter(item => item.type === 'image') ?? [];
+    const readArgs = result._meta?.workspace_read_args ?? request;
+    return { ...data, readArgs, image: data.mime_type ? images[0]?.data : undefined,
+        pdfImages: data.format === 'pdf' ? images : [],
+        partial: !readArgs && !data.format && result._meta?.workspace_partial };
+}
+
 function dirty() {
     return current?.editing && editor.value !== normalizeLines(current.content);
 }
@@ -219,7 +230,18 @@ function openTree(result) {
 
 function loadFile(path, enterEditor = false) {
     return perform('正在读取文件…', async () => {
-        const result = await callTool('workspace_file_preview', { path });
+        const args = { path, origin: 'ui' };
+        let result;
+        if (/\.(?:docx|pdf|xlsx?|xlsm)$/i.test(path)) {
+            result = fileToolResult(await host.call('read_file', args), args);
+        } else {
+            try {
+                result = await callTool('workspace_file_preview', { path });
+            } catch (error) {
+                if (errorCode(error) !== 'INVALID_UTF8') throw error;
+                result = fileToolResult(await host.call('read_file', args), args);
+            }
+        }
         openFile(result);
         if (enterEditor) {
             if (current.editable) startEditing();
@@ -242,6 +264,7 @@ function openFile(result) {
 }
 
 function hasMore() {
+    if (current?.readArgs) return Number.isInteger(current.next_cursor) || Number.isInteger(current.next_offset);
     return current?.size !== undefined && typeof current.content === 'string' &&
         encoder.encode(current.content).length < current.size;
 }
@@ -256,7 +279,8 @@ function updateActions() {
     actions.source.hidden = !md && !html;
     actions.source.textContent = current.editing ? (current.source ? '预览草稿' : '继续编辑') :
         (current.source ? (md ? '预览 Markdown' : '预览 HTML') : '查看源码');
-    actions.edit.hidden = !md || (!current.editing && current.revision && !current.editable);
+    actions.edit.hidden = !md || current.readArgs?.isUrl === true ||
+        (!current.editing && (current.size !== undefined || current.readArgs) && !current.editable);
     actions.edit.textContent = current.editing ? '退出编辑' : '编辑 Markdown';
     actions.copy.hidden = !text;
     actions.copy.textContent = current.editing ? '复制草稿' : '复制源码';
@@ -270,7 +294,8 @@ function updateActions() {
     editor.readOnly = busy;
     byID('file-detail').textContent = current.editing ?
         (encoder.encode(draftContent()).length + ' / ' + editLimit + ' 字节' + (dirty() ? ' · 未保存' : '')) :
-        (current.partial ? '当前显示部分内容' : hasMore() ? '已读取 ' + encoder.encode(current.content).length + ' / ' + current.size + ' 字节' :
+        (current.partial ? '当前显示部分内容' : current.readArgs && hasMore() ? '可以继续读取下一页' :
+            hasMore() ? '已读取 ' + encoder.encode(current.content).length + ' / ' + current.size + ' 字节' :
             md && current.revision && !current.editable ? '只读预览' : '');
 }
 
@@ -289,6 +314,13 @@ function renderFile() {
             preview.replaceChildren(renderHTML(current.content ?? ''));
         } else {
             preview.replaceChildren(element('pre', current.content ?? '此文件没有可显示的预览。'));
+            for (const item of current.pdfImages ?? []) {
+                if (!imageTypes.has(item.mimeType) || typeof item.data !== 'string') continue;
+                const image = element('img');
+                image.alt = 'PDF 内嵌图片';
+                image.src = 'data:' + item.mimeType + ';base64,' + item.data;
+                preview.append(image);
+            }
         }
     }
     updateActions();
@@ -348,8 +380,7 @@ function receiveInitial(result) {
     if (Array.isArray(data?.entries)) {
         openTree(data);
     } else if (typeof data?.path === 'string') {
-        const image = result.content?.find(item => item.type === 'image');
-        openFile({ ...data, image: image?.data, partial: result._meta?.workspace_partial });
+        openFile(fileToolResult(result));
         showStatus('');
     } else {
         showStatus('请调用 list_directory 或 read_file 打开文件面板。');
@@ -430,6 +461,17 @@ actions.save.addEventListener('click', () => {
     }, true);
 });
 actions['more-file'].addEventListener('click', () => {
+    if (current.readArgs) {
+        return perform('正在读取下一页…', async () => {
+            const { next_cursor, next_offset, revision, docx_raw_xml } = current;
+            const { offset: _offset, cursor: _cursor, ...args } = current.readArgs;
+            if (Number.isInteger(next_cursor)) args.cursor = next_cursor;
+            else args.offset = next_offset;
+            if (typeof docx_raw_xml === 'boolean') args.options = { ...args.options, rawXml: docx_raw_xml };
+            openFile(fileToolResult(await host.call('read_file', { ...args, revision, origin: 'ui' })));
+            return '';
+        });
+    }
     if (current.partial) {
         loadFile(current.path);
         return;

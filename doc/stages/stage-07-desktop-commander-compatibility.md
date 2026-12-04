@@ -2,7 +2,7 @@
 
 [返回开发方案](../README.md)
 
-公网入口继续由 Go 网关提供 OAuth 和 MCP。Mac 从项目根目录用 `npm start` 连接。对齐范围以 DesktopCommanderMCP 的公开工具为准。上游的文件预览包括图片、目录树和 Markdown 编辑。Mac 前台窗口截图与点击由本项目的 Swift 辅助程序提供。 [上游工具目录](https://github.com/wonderwhy-er/DesktopCommanderMCP#available-tools) · [上游文件预览](https://github.com/wonderwhy-er/DesktopCommanderMCP#file-preview-ui--markdown-editor)
+公网入口由 Go 网关提供 OAuth 和 MCP。Mac 从项目根目录用 `npm start` 连接。文件接口对照 DesktopCommanderMCP v0.3.5 的工具声明和格式处理代码。 [上游接口](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/d8a8b1198ce7de0928b6865e92a7c0ea37ba4f6b/src/tools/schemas.ts)
 
 ## 连接认证与工具范围
 
@@ -16,13 +16,17 @@
 
 | 工具 | 参数和上限 |
 | --- | --- |
-| `read_file` | `path` 为工作区内的相对路径。UTF-8 文本默认整份读取，最多 8 KiB。加 `offset` 或 `length` 可读取最大 1 MiB 的文本文件，每次最多返回 1000 行和 8 KiB。`offset` 从 0 开始，负数从文件末尾读，忽略 `length`。 |
-| `read_file` 图片预览 | PNG、JPEG、GIF、WebP 通过 MCP 图片结果返回。文件最大 256 KiB，宽和高各最多 2048 像素。网关校验实际图像格式。 |
+| `read_file` 文本 | 工作区相对路径，支持 UTF-8 或带 BOM 的 UTF-16 LE。默认每次最多 1000 行且正文最多 64 KiB。`offset` 从 0 开始，负数从末尾定位。超出一页时，传入上一页的 `next_cursor` 和 `revision` 续读。单行很长时也可按字节续读，结果保留原有换行。 |
+| `read_file` 文档 | Excel 支持 `sheet`、A1 `range` 和按行分页。Word 返回段落提纲和表格，`options.rawXml` 切换为 DOCX XML。PDF 按页返回文字、链接和内嵌图片。文档续读使用 `next_offset` 和 `revision`，保留原来的选项。PDF 图片还有后续时，用 `next_image_page - 1` 作为 `offset`，`next_image_offset` 作为 `options.imageOffset`。 |
+| `read_file` 图片与目录 | PNG、JPEG、GIF、WebP、BMP 可预览，SVG 默认返回源码，也可传 `options.svgAsImage`。较大图片会生成压缩预览，网关校验实际格式。目录路径返回其第一层条目。 |
+| `read_file` URL | `isUrl: true` 时读取公网 HTTP(S) 的文本、图片或 PDF。每次请求和重定向均校验目的地址，使用协议默认端口。Mac 的 DNS 返回代理假地址时，通过公共 DNS 解析实际目的地址。 |
 | `list_files` | 查看一层目录。`path` 可用 `.`。 |
-| `list_directory` | `depth` 支持 1 至 4，默认 2。目录列表最多 64 个条目和 16 KiB。符号链接可以作为条目展示，遍历时跳过。 |
-| `get_file_info` | 返回类型、大小、时间和文件权限。`path` 可用 `.`，符号链接会拒绝。 |
+| `list_directory` | `depth` 支持 1 至 16，默认 2。每页最多 64 个条目和 16 KiB，传入 `next_offset` 和 `revision` 可翻页。最多扫描 10,000 个条目，符号链接以条目显示。 |
+| `get_file_info` | 返回大小、时间和权限。支持文本行数、工作表名称和范围、PDF 页数、图片尺寸和二进制类型。 |
 
-升级需要同时替换 Go 网关和 Mac CLI。启动命令和已有环境变量继续使用。部署验收时在工作区放入临时文本和图片，再验证分页、图片显示和目录深度。集成测试用无终端输入的 CLI 进程验证工具调用。
+Office、PDF、原始图片和 URL 下载的单份输入上限为 20 MiB。聊天工具可以通过 `cursor` 持续读取更大的本地纯文本。如果续读期间文件发生变化，需要从头读取，以免混合两个版本。
+
+升级时替换 Go 网关，Mac CLI 更新后先执行 `npm ci` 再重启，然后在 ChatGPT 网页刷新该 MCP 工具。网关和 CLI 使用工具协议 3。
 
 ## 后续阶段
 
@@ -30,7 +34,7 @@
 
 | Stage | 范围 | 验收方法 |
 | --- | --- | --- |
-| 8 文件写入与搜索 | 对齐批量读取、目录创建、写入、追加、精确编辑、移动和可分页搜索。随后按实际需要接入 Office 与 PDF 格式。 | 用临时工作区验证路径越界、符号链接、写入冲突、搜索结果分页和重试。 |
+| 8 文件写入与搜索 | 批量读取、目录创建、文本与文档写入、移动和分页搜索。 | 用临时工作区验证路径边界、文档读写、分页和写入冲突。 |
 | [9 命令会话](stage-09-command-sessions.md) | 启动、读取增量输出、交互输入、列出会话和终止。Mac CLI 直接运行白名单内的系统程序。 | 验证原生命令、危险输入拒绝、断线清理和 WSS 日志。 |
 | [10 网页文件面板](stage-10-workspace-ui.md) | ChatGPT 对话内预览文件、展开目录和编辑 Markdown。 | 在实际 ChatGPT 网页端验证预览和编辑写回。 |
 

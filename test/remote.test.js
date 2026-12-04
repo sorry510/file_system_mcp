@@ -69,7 +69,7 @@ test('the remote CLI authenticates, handles calls, and reconnects over TLS', { t
     });
 
     const [first, ready] = await firstConnection;
-    assert.deepEqual(ready, { type: 'ready', tool_protocol_version: 2, native_commands: true });
+    assert.deepEqual(ready, { type: 'ready', tool_protocol_version: 3, native_commands: true });
 
     const call = {
         type: 'call',
@@ -114,7 +114,7 @@ test('the remote CLI authenticates, handles calls, and reconnects over TLS', { t
     const secondConnection = once(connected, 'ready', { signal: t.signal });
     first.close(1001);
     const [second, nextReady] = await secondConnection;
-    assert.deepEqual(nextReady, { type: 'ready', tool_protocol_version: 2, native_commands: true });
+    assert.deepEqual(nextReady, { type: 'ready', tool_protocol_version: 3, native_commands: true });
     const next = await sendCall(second, { ...call, id: 'probe-2', expires_at: Date.now() + 5_000 });
     assert.equal(next.id, 'probe-2');
     assert.equal(next.result.marker, initial.result.marker);

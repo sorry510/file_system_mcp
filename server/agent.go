@@ -18,11 +18,12 @@ import (
 
 const (
 	agentPath           = "/agent"
-	toolProtocolVersion = 2
+	toolProtocolVersion = 3
 	agentReadyWait      = 5 * time.Second
 	agentPingEvery      = 20 * time.Second
 	agentPongWait       = 5 * time.Second
 	deviceCallWait      = 5 * time.Second
+	fileCallWait        = 25 * time.Second
 	processCallWait     = 15 * time.Second
 	desktopCallWait     = 8 * time.Second
 	maxDeviceArgs       = 60 << 10
@@ -247,6 +248,12 @@ func (a *agentRelay) call(ctx context.Context, tool string, args any) (json.RawM
 	}
 	timeout := deviceCallWait
 	switch tool {
+	case writePDFTool, writeFileTool, editBlockTool, moveFileTool:
+		timeout = fileCallWait
+	case readFileTool:
+		if args, ok := args.(readFileArgs); ok && args.IsURL {
+			timeout = fileCallWait
+		}
 	case startProcessTool, readProcessTool, interactProcessTool, stopProcessTool:
 		timeout = processCallWait
 	case desktopSnapshotTool, desktopClickTool:
@@ -322,6 +329,8 @@ func (message agentMessage) payload() (json.RawMessage, error) {
 			"WORKSPACE_DISABLED", "INVALID_PATH", "PATH_NOT_FOUND", "PATH_SYMLINK", "PATH_CHANGED",
 			"NOT_DIRECTORY", "NOT_REGULAR_FILE", "DIRECTORY_TOO_LARGE", "FILE_TOO_LARGE", "INVALID_UTF8", "FILE_ACCESS_DENIED", "FILE_IO_ERROR",
 			"WORKSPACE_WRITE_DISABLED", "WRITE_PATH_DENIED", "UNSUPPORTED_FILE_TYPE", "PATH_HARDLINK", "EDIT_CONFLICT", "DESTINATION_EXISTS", "CROSS_DEVICE_MOVE",
+			"INVALID_DOCUMENT", "SHEET_NOT_FOUND", "INVALID_IMAGE", "PAGE_ITEM_TOO_LARGE", "URL_NOT_ALLOWED", "URL_FETCH_FAILED",
+			"PDF_RENDERER_UNAVAILABLE", "PDF_RENDER_FAILED",
 			"SENSITIVE_PATH", "INVALID_SEARCH_PATTERN", "SEARCH_NOT_FOUND", "SEARCH_SESSION_LIMIT",
 			"COMMAND_DENIED", "COMMAND_RUNTIME_UNAVAILABLE", "COMMAND_START_FAILED", "COMMAND_FAILED",
 			"PROCESS_NOT_FOUND", "PROCESS_INPUT_CLOSED", "PROCESS_LIMIT",

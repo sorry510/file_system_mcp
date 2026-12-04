@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { createSearchSessions, searchTools } from './search-sessions.js';
 import { ToolError, identityOf, pathParts } from './tool-protocol.js';
 import { checkWritePath, inside, isMarkdownPath } from './workspace-fs.js';
-import { writeTools } from './workspace-write.js';
+import { writeDestination, writeTools } from './workspace-write.js';
 
 const workerPath = fileURLToPath(new URL('./workspace-worker.js', import.meta.url));
 const agentPath = fileURLToPath(new URL('../', import.meta.url));
@@ -87,14 +87,14 @@ function runWorker(workspace, tool, args, timeout, signal, searchEvent) {
 function writePaths(workspace, tool, args) {
     if (!workspace.writable) throw new ToolError('WORKSPACE_WRITE_DISABLED');
     if (tool === 'workspace_save_markdown' && !isMarkdownPath(args.path)) throw new ToolError('UNSUPPORTED_FILE_TYPE');
-    const keys = tool === 'move_file' ? ['source', 'destination'] : [tool === 'edit_block' ? 'file_path' : 'path'];
-    const paths = {};
-    for (const key of keys) {
-        const target = join(workspace.root, ...pathParts(args[key], false));
-        checkWritePath(workspace, target);
-        paths[key === 'file_path' ? 'path' : key] = args[key];
+    if (tool === 'move_file') {
+        for (const path of [args.source, args.destination]) {
+            checkWritePath(workspace, join(workspace.root, ...pathParts(path, false)));
+        }
+        return { source: args.source, destination: args.destination };
     }
-    return paths;
+    checkWritePath(workspace, join(workspace.root, ...pathParts(writeDestination(tool, args), false)));
+    return { path: args.path ?? args.file_path };
 }
 
 export async function createWorkspaceTools(config) {
@@ -104,7 +104,10 @@ export async function createWorkspaceTools(config) {
         if (workspace.writable) workspace.protectedPaths = await managedPaths(config);
     }
     const searches = createSearchSessions(workspace, runWorker);
-    const wait = deadline => Math.min(workerTime, deadline - Date.now());
+    const wait = (tool, deadline, args) => {
+        const extended = tool === 'write_pdf' || tool === 'write_file' || tool === 'edit_block' || tool === 'move_file' || args.isUrl;
+        return Math.min(extended ? 22_000 : workerTime, deadline - Date.now());
+    };
     return {
         readScope: workspace,
         async call(tool, args, deadline, signal) {
@@ -112,10 +115,10 @@ export async function createWorkspaceTools(config) {
             if (searchTools.has(tool)) return searches.call(tool, args, deadline, signal);
             if (writeTools.has(tool)) {
                 const paths = writePaths(workspace, tool, args);
-                const result = await runWorker(workspace, tool, args, wait(deadline), signal);
+                const result = await runWorker(workspace, tool, args, wait(tool, deadline, args), signal);
                 return { ...paths, ...result };
             }
-            return runWorker(workspace, tool, args, wait(deadline), signal);
+            return runWorker(workspace, tool, args, wait(tool, deadline, args), signal);
         },
         close() { searches.close(); }
     };

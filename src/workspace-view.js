@@ -1,21 +1,11 @@
 import { opendirSync, realpathSync } from 'node:fs';
-import { extname } from 'node:path';
 import {
-    MAX_CONTENT_BYTES, MAX_DIRECTORY_SCAN_ENTRIES, MAX_IMAGE_BYTES, MAX_LIST_ENTRIES, MAX_PAGED_FILE_BYTES,
+    MAX_CONTENT_BYTES, MAX_DIRECTORY_SCAN_ENTRIES, MAX_LIST_ENTRIES,
     ToolError, identityOf, pathParts
 } from './tool-protocol.js';
-import { checkWritePath, decodeText, inspect, isMarkdownPath, readBytes, revisionOf, sameVersion } from './workspace-fs.js';
-
-const imageTypes = new Map([
-    ['.jpg', 'image/jpeg'], ['.jpeg', 'image/jpeg'], ['.png', 'image/png'],
-    ['.gif', 'image/gif'], ['.webp', 'image/webp']
-]);
-
-export function readRaster(file, path) {
-    const mimeType = imageTypes.get(extname(file).toLowerCase());
-    if (!mimeType) return null;
-    return { path, mime_type: mimeType, image: readBytes(file, MAX_IMAGE_BYTES).toString('base64') };
-}
+import { checkWritePath, inspect, isMarkdownPath, revisionOf, sameVersion } from './workspace-fs.js';
+import { readRaster } from './workspace-read.js';
+import { readTextPage } from './workspace-text.js';
 
 export function directoryEntry(item, prefix) {
     const path = prefix + item.name;
@@ -74,24 +64,17 @@ function canEdit(workspace, file, path, size) {
     }
 }
 
-export function previewFile(workspace, file, { path, offset = 0, revision }) {
+export async function previewFile(workspace, file, { path, offset = 0, revision }) {
     if (offset === 0) {
-        const image = readRaster(file, path);
+        const image = await readRaster(file, path, { svgAsImage: true });
         if (image) return image;
     }
-    const data = readBytes(file, MAX_PAGED_FILE_BYTES);
-    const currentRevision = revisionOf(data);
+    const page = readTextPage(file, { cursor: offset || undefined, bytePage: true, maxBytes: MAX_CONTENT_BYTES });
+    const currentRevision = offset === 0 && !page.has_more ? revisionOf(page.content) : page.revision;
     if (revision !== undefined && revision !== currentRevision) throw new ToolError('PATH_CHANGED');
-    const text = decodeText(data);
-    const continuationByte = byte => (byte & 0xc0) === 0x80;
-    if (offset > 0 && (offset >= data.length || continuationByte(data[offset]))) {
-        throw new ToolError('INVALID_ARGUMENTS');
-    }
-    let end = Math.min(offset + MAX_CONTENT_BYTES, data.length);
-    while (end < data.length && continuationByte(data[end])) end--;
+    if (offset > 0 && offset >= page.size) throw new ToolError('INVALID_ARGUMENTS');
     return {
-        path,
-        content: offset === 0 && end === data.length ? text : data.toString('utf8', offset, end),
-        offset, size: data.length, revision: currentRevision, editable: canEdit(workspace, file, path, data.length)
+        path, content: page.content, offset, size: page.size, revision: currentRevision,
+        editable: canEdit(workspace, file, path, page.size)
     };
 }

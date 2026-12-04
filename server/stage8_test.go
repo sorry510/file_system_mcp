@@ -73,7 +73,7 @@ func TestStage8FileOperationsThroughGateway(t *testing.T) {
 
 	requireToolError(t, call(writeFileTool, map[string]any{"path": "../protected.txt", "content": "different"}), "INVALID_PATH")
 	requireToolError(t, call(writeFileTool, map[string]any{"path": "project/escape/protected.txt", "content": "different"}), "PATH_SYMLINK")
-	requireToolError(t, call(writeFileTool, map[string]any{"path": "project/file.pdf", "content": "not a PDF"}), "UNSUPPORTED_FILE_TYPE")
+	requireToolError(t, call(writeFileTool, map[string]any{"path": "project/file.pdf", "content": "Markdown", "mode": "append"}), "UNSUPPORTED_FILE_TYPE")
 	if data, err := os.ReadFile(filepath.Join(outside, "protected.txt")); err != nil || string(data) != "read-only" {
 		t.Fatalf("file outside workspace changed or cannot be read: %v", err)
 	}
@@ -191,6 +191,28 @@ func TestStage8SearchThroughGateway(t *testing.T) {
 		if *got.IsComplete {
 			if len(got.Results) != 1 || got.Results[0].File != "report.txt" || got.Results[0].Type != "file" {
 				t.Fatal("filename search did not return the requested tail result")
+			}
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	writeStage3File(t, filepath.Join(workspace, ".gitignore"), "ignored-search.txt\n")
+	writeStage3File(t, filepath.Join(workspace, "ignored-search.txt"), "ignored fixture")
+	glob := stage3Result[searchState](t, call(startSearchTool, map[string]any{
+		"path": ".", "pattern": "*.txt", "searchType": "files",
+	}))
+	for ctx.Err() == nil {
+		page := stage3Result[searchPageResult](t, call(getSearchTool, map[string]any{"sessionId": glob.SessionID}))
+		if *page.IsComplete {
+			report := false
+			for _, item := range page.Results {
+				if item.File == "ignored-search.txt" {
+					t.Fatal("filename glob ignored the workspace ignore rules")
+				}
+				report = report || item.File == "report.txt"
+			}
+			if !report {
+				t.Fatal("filename glob did not find report.txt")
 			}
 			break
 		}
