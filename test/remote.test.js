@@ -69,7 +69,7 @@ test('the remote CLI authenticates, handles calls, and reconnects over TLS', { t
     });
 
     const [first, ready] = await firstConnection;
-    assert.deepEqual(ready, { type: 'ready', tool_protocol_version: 3, native_commands: true });
+    assert.deepEqual(ready, { type: 'ready', tool_protocol_version: 3, native_commands: true, shell_commands: true });
 
     const call = {
         type: 'call',
@@ -109,12 +109,17 @@ test('the remote CLI authenticates, handles calls, and reconnects over TLS', { t
         paths: ['private.txt'], extra: true
     } }), { type: 'result', id: 'workspace-options', error: { code: 'INVALID_ARGUMENTS' } });
     assert.deepEqual(await sendCall(first, { ...call, id: 'host-options', tool: 'start_process', args: {
-        command: 'uname -s', shell: 'sh'
+        command: 'uname -s', shell: '/tmp/untrusted-shell'
     } }), { type: 'result', id: 'host-options', error: { code: 'INVALID_ARGUMENTS' } });
+    if (process.platform === 'darwin') {
+        assert.deepEqual(await sendCall(first, { ...call, id: 'unapproved-shell', tool: 'start_process', args: {
+            command: 'printf hello', shell: 'sh'
+        } }), { type: 'result', id: 'unapproved-shell', error: { code: 'APPROVAL_REQUIRED' } });
+    }
     const secondConnection = once(connected, 'ready', { signal: t.signal });
     first.close(1001);
     const [second, nextReady] = await secondConnection;
-    assert.deepEqual(nextReady, { type: 'ready', tool_protocol_version: 3, native_commands: true });
+    assert.deepEqual(nextReady, { type: 'ready', tool_protocol_version: 3, native_commands: true, shell_commands: true });
     const next = await sendCall(second, { ...call, id: 'probe-2', expires_at: Date.now() + 5_000 });
     assert.equal(next.id, 'probe-2');
     assert.equal(next.result.marker, initial.result.marker);

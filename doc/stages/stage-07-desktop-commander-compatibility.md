@@ -6,9 +6,9 @@
 
 ## 连接认证与工具范围
 
-网页通过 OAuth 连接 MCP。Mac CLI 使用设备密钥连接网关。两端通过认证后即可调用工具，Mac CLI 可以在后台运行。
+网页通过 OAuth 连接 MCP。Mac CLI 使用设备密钥连接网关。命令执行及交互输入需要 Mac 终端授权。
 
-文件工具只处理 `MAC_MCP_WORKSPACE` 内的路径，并受 macOS 文件权限及路径校验约束。工作区设为 `/` 时，远程调用可读取 Mac CLI 有权访问的文件，日常使用可以把工作区指向具体项目目录。命令会话使用 [系统程序及参数白名单](stage-09-command-sessions.md)。截图与点击限于指定前台窗口，切换窗口会使旧快照失效。
+文件工具只处理 `MAC_MCP_WORKSPACE` 内的路径，并受 macOS 文件权限及路径校验约束。工作区设为 `/` 时，远程调用可读取 Mac CLI 有权访问的文件，日常使用可以把工作区指向具体项目目录。命令会话通过 [Mac 本机 Shell](stage-09-command-sessions.md) 执行。截图与点击限于指定前台窗口，切换窗口会使旧快照失效。
 
 网关返回 `AGENT_UPGRADE_REQUIRED` 时，请更新 Mac CLI。使用旧工具协议的 CLI 仍可通过 `mac_ping` 检查连接状态。
 
@@ -35,10 +35,10 @@ Office、PDF、原始图片和 URL 下载的单份输入上限为 20 MiB。聊�
 | Stage | 范围 | 验收方法 |
 | --- | --- | --- |
 | 8 文件写入与搜索 | 批量读取、目录创建、文本与文档写入、移动和分页搜索。 | 用临时工作区验证路径边界、文档读写、分页和写入冲突。 |
-| [9 命令会话](stage-09-command-sessions.md) | 启动、读取增量输出、交互输入、列出会话和终止。Mac CLI 直接运行白名单内的系统程序。 | 验证原生命令、危险输入拒绝、断线清理和 WSS 日志。 |
+| [9 命令会话](stage-09-command-sessions.md) | Mac 本机 Shell、进程输出、交互输入、列出会话和进程管理。 | 验证 Python、管道和重定向、本机授权、危险输入拒绝、断线清理和 WSS 日志。 |
 | [10 网页文件面板](stage-10-workspace-ui.md) | ChatGPT 对话内预览文件、展开目录和编辑 Markdown。 | 在实际 ChatGPT 网页端验证预览和编辑写回。 |
 
-上游的 `allowedDirectories` 用于文件工具。Stage 9 的本机命令通过固定可执行路径和参数白名单控制范围，带文件参数的命令沿用已配置的读取工作区。 [上游安全模型](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/SECURITY.md)
+本机 Shell 从 `MAC_MCP_WORKSPACE` 开始执行。命令经终端授权后按当前 macOS 用户权限访问文件。 [上游安全模型](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/SECURITY.md)
 
 ## 本地 Skills
 

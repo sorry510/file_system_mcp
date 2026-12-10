@@ -7,14 +7,16 @@ test('reads new terminal bytes once, including partial lines and split UTF-8', (
     const content = Buffer.from('你好\nPrompt: ');
     terminal.push(content.subarray(0, 2));
     assert.equal(terminal.page({}, true).output, '');
+    terminal.push(Buffer.from('stderr\n'), 'stderr');
+    assert.equal(terminal.page({}, true).output, 'stderr\n');
     terminal.push(content.subarray(2));
     const first = terminal.page({}, true);
     assert.equal(first.output, '你好\nPrompt: ');
-    assert.equal(first.next_cursor, content.length);
+    assert.equal(first.next_cursor, content.length + Buffer.byteLength('stderr\n'));
     assert.equal(terminal.page({}, true).output, '');
     terminal.push(Buffer.from('answer\r\nlast\n'));
     assert.equal(terminal.page({}, true).output, 'answer\r\nlast\n');
-    assert.equal(terminal.page({ offset: 1, length: 1 }).output, 'Prompt: answer\r\n');
+    assert.equal(terminal.page({ offset: 2, length: 1 }).output, 'Prompt: answer\r\n');
     assert.equal(terminal.page({ offset: -1 }).output, 'last\n');
     assert.equal(terminal.page({ cursor: first.next_cursor }).output, 'answer\r\nlast\n');
 });

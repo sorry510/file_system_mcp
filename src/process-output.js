@@ -3,6 +3,7 @@ import { MAX_CONTENT_BYTES } from './tool-protocol.js';
 
 const historyBytes = 128 * 1024;
 const newline = 10;
+const replPrompt = /^(?:>>> |\.\.\. |>> |[>|+] )+$|(?:>>> |julia> |mysql> |redis> |[$#%] |[:?] *)$/;
 
 function nextCharacter(bytes, index) {
     while (index < bytes.length && (bytes[index] & 0xc0) === 0x80) index++;
@@ -30,34 +31,56 @@ function tailStart(bytes, lines) {
 }
 
 export function createProcessOutput() {
-    const decoder = new StringDecoder('utf8');
+    const streams = {
+        stdout: { decoder: new StringDecoder('utf8'), tail: '', cursor: 0 },
+        stderr: { decoder: new StringDecoder('utf8'), tail: '', cursor: 0 }
+    };
     let buffer = Buffer.alloc(0);
     let oldest = 0;
     let oldestLine = 0;
     let readCursor = 0;
     let ended = false;
 
-    function append(text) {
+    function lineCount(bytes) {
+        if (bytes.length === 0) return 0;
+        let lines = bytes[bytes.length - 1] === newline ? 0 : 1;
+        for (const byte of bytes) if (byte === newline) lines++;
+        return lines;
+    }
+
+    function append(text, stream) {
         if (!text) return;
         const combined = Buffer.concat([buffer, Buffer.from(text)]);
         const drop = nextCharacter(combined, Math.max(0, combined.length - historyBytes));
         for (let index = 0; index < drop; index++) if (combined[index] === newline) oldestLine++;
         oldest += drop;
         buffer = drop === 0 ? combined : Buffer.from(combined.subarray(drop));
+        stream.tail = (stream.tail + text).slice(-512);
+        stream.cursor = oldest + buffer.length;
     }
 
     return {
-        push(chunk) { if (!ended) append(decoder.write(chunk)); },
+        push(chunk, name = 'stdout') {
+            const stream = streams[name];
+            if (!ended) append(stream.decoder.write(chunk), stream);
+        },
         finish() {
             if (ended) return;
             ended = true;
-            append(decoder.end());
+            for (const stream of Object.values(streams)) append(stream.decoder.end(), stream);
         },
         get total() { return oldest + buffer.length; },
         get oldest() { return oldest; },
+        hasOutput({ offset = 0, cursor }) {
+            if (offset > 0) return afterLines(buffer, 0, Math.max(0, offset - oldestLine)) < buffer.length;
+            return offset < 0 ? buffer.length > 0 : oldest + buffer.length > (cursor ?? readCursor);
+        },
         promptSince(cursor) {
-            const start = Math.max(0, cursor - oldest, buffer.length - 512);
-            return /(?:[>$#%:]\s*|\?\s*)$/.test(buffer.subarray(start).toString('utf8'));
+            return Object.values(streams).some(stream => {
+                if (stream.cursor <= cursor) return false;
+                const line = stream.tail.slice(stream.tail.lastIndexOf('\n') + 1);
+                return replPrompt.test(line);
+            });
         },
         page({ offset = 0, cursor, length = 1000 }, advance = false) {
             const incremental = cursor === undefined && offset === 0;
@@ -76,13 +99,15 @@ export function createProcessOutput() {
                 truncated = wanted < oldest;
             }
 
-            const stop = offset < 0 ? buffer.length : afterLines(buffer, start, length);
+            const stop = afterLines(buffer, start, length);
             let end = Math.min(stop, start + MAX_CONTENT_BYTES);
             while (end > start && end < buffer.length && (buffer[end] & 0xc0) === 0x80) end--;
             const nextCursor = oldest + end;
             if (incremental && advance) readCursor = nextCursor;
+            const selected = buffer.subarray(start, end);
             return {
-                output: buffer.subarray(start, end).toString('utf8'), cursor: oldest + start, next_cursor: nextCursor,
+                output: selected.toString('utf8'), cursor: oldest + start, next_cursor: nextCursor,
+                shownLines: lineCount(selected), totalLines: lineCount(buffer),
                 truncated, has_more: end < buffer.length
             };
         }

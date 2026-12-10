@@ -1,86 +1,97 @@
-import { ToolError, pathParts } from './tool-protocol.js';
+import { basename } from 'node:path';
+import { ToolError } from './tool-protocol.js';
+import { readPosixCommands } from './vendor/desktop-commander/posix-commands.js';
 
-const executables = new Map([
-    ['sw_vers', '/usr/bin/sw_vers'], ['uname', '/usr/bin/uname'], ['uptime', '/usr/bin/uptime'],
-    ['date', '/bin/date'], ['pwd', '/bin/pwd'], ['ls', '/bin/ls'], ['cat', '/bin/cat'],
-    ['head', '/usr/bin/head'], ['tail', '/usr/bin/tail'], ['wc', '/usr/bin/wc'], ['sleep', '/bin/sleep']
+const macShells = new Map([
+    ['sh', []],
+    ['bash', ['--noprofile', '--norc']],
+    ['zsh', ['-f']]
 ]);
-const systemFlags = new Map([
-    ['sw_vers', ['-productName', '-productVersion', '-buildVersion']],
-    ['uname', ['-a', '-s', '-r', '-v', '-m', '-p', '-n']],
-    ['uptime', []], ['date', ['-u']], ['pwd', ['-P']]
+const blocked = new Set([
+    'sudo', 'su', 'doas', 'rm', 'rmdir', 'unlink', 'shred', 'dd', 'mkfs', 'fdisk', 'diskutil',
+    'mount', 'umount', 'shutdown', 'reboot', 'halt', 'poweroff', 'launchctl', 'csrutil', 'spctl',
+    'kill', 'killall', 'pkill', 'chmod', 'chown', 'chgrp', 'visudo',
+    'eval', 'trap', 'alias', 'enable', 'disable', 'autoload',
+    'setsid', 'timeout', 'gtimeout', 'chroot', 'fish', 'dash', 'ksh', 'csh', 'tcsh'
 ]);
+const findActions = new Set(['-exec', '-execdir', '-ok', '-okdir']);
 
-function denied() {
-    throw new ToolError('COMMAND_DENIED');
+function shellName(shell) {
+    const name = basename(shell);
+    return macShells.has(name) && (shell === name || shell === `/bin/${name}`) ? name : undefined;
 }
 
-function words(command) {
-    if (typeof command !== 'string' || /[\x00-\x08\x0a-\x1f\x7f]/.test(command)) denied();
-    const token = /"([^"]*)"|'([^']*)'|([^\s"'\\|;&<>()$`]+)/y;
-    const space = /[ \t]*/y;
-    const result = [];
-    let cursor = 0;
-    while (cursor < command.length) {
-        space.lastIndex = cursor;
-        space.exec(command);
-        if (space.lastIndex === command.length) break;
-        if (result.length > 0 && cursor === space.lastIndex) denied();
-        token.lastIndex = space.lastIndex;
-        const match = token.exec(command);
-        if (!match) denied();
-        result.push(match[1] ?? match[2] ?? match[3]);
-        cursor = token.lastIndex;
+function wrappedProgram(program, args) {
+    let next = 0;
+    while (next < args.length) {
+        const arg = args[next];
+        if (arg === '--') return args.slice(next + 1);
+        if (arg === null) return null;
+        if (program === 'env' && (arg === '-i' || arg === '-' || /^[A-Za-z_][A-Za-z0-9_]*=/.test(arg))) next++;
+        else if (program === 'env' && arg === '-u' && typeof args[next + 1] === 'string') next += 2;
+        else if (program === 'xargs' && /^-[0prt]+$/.test(arg)) next++;
+        else if (program === 'xargs' && /^-[EILnPs]$/.test(arg) && typeof args[next + 1] === 'string') next += 2;
+        else if (program === 'nice' && /^-\d+$/.test(arg)) next++;
+        else if (program === 'nice' && arg === '-n' && /^-?\d+$/.test(args[next + 1] ?? '')) next += 2;
+        else return arg.startsWith('-') ? null : args.slice(next);
     }
-    if (result.length === 0) denied();
-    return result;
+    return [];
 }
 
-function fileArgs(name, operands) {
-    const args = [...operands];
-    const path = args.pop();
-    if (path === undefined || path.startsWith('-')) denied();
-    pathParts(path, false);
-    if (name === 'cat' && args.length) denied();
-    if (name === 'wc' && args.some(arg => !/^-[clmw]+$/.test(arg))) denied();
-    if (name === 'head' || name === 'tail') {
-        let seenLines = false;
-        let seenFollow = false;
-        for (let index = 0; index < args.length; index++) {
-            const flag = args[index];
-            if (flag === '-n' && !seenLines && /^[0-9]{1,4}$/.test(args[index + 1] ?? '') && Number(args[index + 1]) <= 1000) {
-                seenLines = true;
-                index++;
-            } else if (name === 'tail' && flag === '-f' && !seenFollow) {
-                seenFollow = true;
-            } else {
-                denied();
+async function checkWords([word, ...args], depth) {
+    if (typeof word !== 'string' || depth >= 12) return false;
+    const program = basename(word).toLowerCase();
+    if (blocked.has(program) || program.startsWith('mkfs.')) return false;
+    if (['command', 'builtin', 'noglob', 'nocorrect', 'exec'].includes(program)) {
+        if (program === 'command' && ['-v', '-V'].includes(args[0])) return true;
+        if (program === 'command' && args[0] === '-p') args.shift();
+        if (args[0] === '--') args.shift();
+        return checkWords(args, depth + 1);
+    }
+    if (['env', 'xargs', 'nice', 'nohup'].includes(program)) {
+        const nested = wrappedProgram(program, args);
+        return nested !== null && (nested.length ? checkWords(nested, depth + 1) : program !== 'nohup');
+    }
+    if (macShells.has(program)) {
+        for (const [index, arg] of args.entries()) {
+            if (arg === '--') break;
+            if (arg === null || arg === '-') return false;
+            if (!arg.startsWith('-')) break;
+            if (/^-[a-zA-Z]*c[a-zA-Z]*$/.test(arg)) {
+                const script = args[index + 1];
+                return typeof script === 'string' && checkText(script, `/bin/${program}`, depth + 1);
             }
+            if (!['--noprofile', '--norc', '-f', '-e', '-u', '-x', '-n'].includes(arg)) return false;
         }
     }
-    return { args, file: path };
+    if (program === 'find') {
+        if (args.includes('-delete')) return false;
+        for (const [index, arg] of args.entries()) {
+            if (findActions.has(arg) && !await checkWords(args.slice(index + 1), depth + 1)) return false;
+        }
+    }
+    return true;
 }
 
-export function planMacCommand(command) {
-    const [program, ...operands] = words(command);
-    const name = executables.has(program) ? program : [...executables].find(([, path]) => path === program)?.[0];
-    if (!name) denied();
-    const executable = executables.get(name);
-    if (systemFlags.has(name)) {
-        if (operands.some(arg => !systemFlags.get(name).includes(arg))) denied();
-        return { executable, args: operands, ...(name === 'pwd' ? { directory: '.' } : {}) };
+async function checkText(command, executable, depth = 0) {
+    const { commands, parseError } = await readPosixCommands(command, executable);
+    if (parseError !== undefined) return false;
+    for (const { words, nameAtRunTime, argumentError } of commands) {
+        if (nameAtRunTime || argumentError !== undefined || !await checkWords(words, depth)) return false;
     }
-    if (name === 'sleep') {
-        if (operands.length !== 1 || !/^[0-9]{1,4}$/.test(operands[0]) || Number(operands[0]) > 1800) denied();
-        return { executable, args: operands };
+    return true;
+}
+
+export async function planMacCommand(command, requestedShell) {
+    const name = requestedShell === undefined ? shellName(process.env.SHELL ?? '') ?? 'zsh' : shellName(requestedShell);
+    if (!name) throw new ToolError('SHELL_UNSUPPORTED');
+    const executable = `/bin/${name}`;
+    try {
+        if (await checkText(command, executable)) {
+            return { executable, args: [...macShells.get(name), '-c', command] };
+        }
+    } catch {
+        // Treat unreadable commands the same as explicit policy blocks.
     }
-    if (name === 'ls') {
-        const last = operands.at(-1);
-        const directory = last && !last.startsWith('-') ? operands.pop() : '.';
-        if (operands.some(arg => !/^-[1Aahl]+$/.test(arg))) denied();
-        pathParts(directory, true);
-        return { executable, args: operands, directory };
-    }
-    if (name === 'cat' && operands.length === 0) return { executable, args: [], interactive: true };
-    return { executable, ...fileArgs(name, operands) };
+    throw new ToolError('COMMAND_DENIED');
 }

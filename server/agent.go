@@ -24,7 +24,7 @@ const (
 	agentPongWait       = 5 * time.Second
 	deviceCallWait      = 5 * time.Second
 	fileCallWait        = 25 * time.Second
-	processCallWait     = 15 * time.Second
+	processCallWait     = 55 * time.Second
 	desktopCallWait     = 8 * time.Second
 	maxDeviceArgs       = 60 << 10
 )
@@ -53,6 +53,7 @@ type agentSession struct {
 	ctx                 context.Context
 	toolProtocolVersion int
 	nativeCommands      bool
+	shellCommands       bool
 	pending             *deviceCall
 }
 
@@ -77,6 +78,7 @@ type agentMessage struct {
 	ID                  string           `json:"id"`
 	ToolProtocolVersion int              `json:"tool_protocol_version,omitempty"`
 	NativeCommands      bool             `json:"native_commands,omitempty"`
+	ShellCommands       bool             `json:"shell_commands,omitempty"`
 	Result              json.RawMessage  `json:"result,omitempty"`
 	Log                 *agentProcessLog `json:"log,omitempty"`
 	Error               *struct {
@@ -142,6 +144,7 @@ func (a *agentRelay) accept(w http.ResponseWriter, r *http.Request) {
 	session.ctx = ctx
 	session.toolProtocolVersion = message.ToolProtocolVersion
 	session.nativeCommands = message.NativeCommands
+	session.shellCommands = message.ShellCommands
 	a.mu.Unlock()
 
 	log.Print("Mac agent ready")
@@ -238,7 +241,7 @@ func (a *agentRelay) call(ctx context.Context, tool string, args any) (json.RawM
 		a.mu.Unlock()
 		return nil, errAgentUpgrade
 	}
-	if isProcessTool(tool) && !session.nativeCommands {
+	if isProcessTool(tool) && (!session.nativeCommands || !session.shellCommands) {
 		a.mu.Unlock()
 		return nil, errAgentUpgrade
 	}
@@ -254,7 +257,7 @@ func (a *agentRelay) call(ctx context.Context, tool string, args any) (json.RawM
 		if args, ok := args.(readFileArgs); ok && args.IsURL {
 			timeout = fileCallWait
 		}
-	case startProcessTool, readProcessTool, interactProcessTool, stopProcessTool:
+	case startProcessTool, readProcessTool, interactProcessTool, stopProcessTool, listMacProcessesTool, killProcessTool:
 		timeout = processCallWait
 	case desktopSnapshotTool, desktopClickTool:
 		timeout = desktopCallWait
@@ -332,7 +335,8 @@ func (message agentMessage) payload() (json.RawMessage, error) {
 			"INVALID_DOCUMENT", "SHEET_NOT_FOUND", "INVALID_IMAGE", "PAGE_ITEM_TOO_LARGE", "URL_NOT_ALLOWED", "URL_FETCH_FAILED",
 			"PDF_RENDERER_UNAVAILABLE", "PDF_RENDER_FAILED",
 			"SENSITIVE_PATH", "INVALID_SEARCH_PATTERN", "SEARCH_NOT_FOUND", "SEARCH_SESSION_LIMIT",
-			"COMMAND_DENIED", "COMMAND_RUNTIME_UNAVAILABLE", "COMMAND_START_FAILED", "COMMAND_FAILED",
+			"APPROVAL_REQUIRED", "APPROVAL_DENIED", "APPROVAL_TIMEOUT",
+			"COMMAND_DENIED", "SHELL_UNSUPPORTED", "COMMAND_RUNTIME_UNAVAILABLE", "COMMAND_START_FAILED", "COMMAND_FAILED",
 			"PROCESS_NOT_FOUND", "PROCESS_INPUT_CLOSED", "PROCESS_LIMIT",
 			"DESKTOP_DISABLED", "DESKTOP_HELPER_FAILED", "DESKTOP_SESSION_INACTIVE",
 			"SCREEN_PERMISSION_DENIED", "ACCESSIBILITY_PERMISSION_DENIED", "WINDOW_UNAVAILABLE", "WINDOW_CHANGED",

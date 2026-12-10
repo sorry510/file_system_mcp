@@ -154,7 +154,9 @@ func TestDeviceRelay(t *testing.T) {
 	}
 	_ = resp.Body.Close()
 
-	if err := wsjson.Write(ctx, conn, agentMessage{Type: "ready", ToolProtocolVersion: toolProtocolVersion, NativeCommands: true}); err != nil {
+	if err := wsjson.Write(ctx, conn, agentMessage{
+		Type: "ready", ToolProtocolVersion: toolProtocolVersion, NativeCommands: true, ShellCommands: true,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	requests := make(chan agentRequest)
@@ -269,6 +271,7 @@ func TestLegacyAgentCannotAccessDataTools(t *testing.T) {
 	}{
 		{"legacy tool protocol", 0, true, readFileTool, map[string]any{"path": "test.txt"}},
 		{"without native commands", toolProtocolVersion, false, startProcessTool, map[string]any{"command": "uname -s"}},
+		{"without shell commands", toolProtocolVersion, true, startProcessTool, map[string]any{"command": "uname -s"}},
 	} {
 		t.Run(check.name, func(t *testing.T) {
 			g := newTestGateway(t, testDeviceKey)
@@ -362,8 +365,17 @@ func newCLITestGateway(t *testing.T) (gatewayFixture, string, string) {
 
 func (g gatewayFixture) startCLI(t *testing.T, ctx context.Context, node, certificate string, settings ...string) (<-chan string, func()) {
 	t.Helper()
+	return g.startCLIProcess(t, ctx, node, certificate, nil, settings...)
+}
+
+func (g gatewayFixture) startCLIProcess(t *testing.T, ctx context.Context, node, certificate string, approve func(string) string, settings ...string) (<-chan string, func()) {
+	t.Helper()
 	childCtx, cancel := context.WithCancel(ctx)
-	cmd := exec.CommandContext(childCtx, node, "../bin/cli.js", "remote")
+	command := []string{node, "../bin/cli.js", "remote"}
+	if approve != nil {
+		command = append([]string{"/usr/bin/script", "-q", "/dev/null"}, command...)
+	}
+	cmd := exec.CommandContext(childCtx, command[0], command[1:]...)
 	cmd.Env = append(cmd.Environ(),
 		"MAC_MCP_URL="+g.agentURL(), "MAC_MCP_DEVICE_KEY="+testDeviceKey,
 		"NODE_EXTRA_CA_CERTS="+certificate,
@@ -373,6 +385,15 @@ func (g gatewayFixture) startCLI(t *testing.T, ctx context.Context, node, certif
 	cmd.Env = append(cmd.Env, settings...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
+	var terminal interface{ Write([]byte) (int, error) }
+	if approve != nil {
+		input, err := cmd.StdinPipe()
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		terminal = input
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		cancel()
@@ -394,6 +415,14 @@ func (g gatewayFixture) startCLI(t *testing.T, ctx context.Context, node, certif
 				select {
 				case markers <- marker:
 				default:
+				}
+			}
+			if terminal != nil {
+				if prompt, ok := strings.CutPrefix(line, "Enter "); ok {
+					code, _, ok := strings.Cut(prompt, " within ")
+					if ok {
+						_, _ = terminal.Write([]byte(approve(code) + "\n"))
+					}
 				}
 			}
 		}

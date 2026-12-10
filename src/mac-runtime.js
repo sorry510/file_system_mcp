@@ -1,35 +1,48 @@
 import { fork } from 'node:child_process';
-import { constants } from 'node:os';
+import { constants, userInfo } from 'node:os';
+import { delimiter, dirname, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ToolError } from './tool-protocol.js';
 
 const workerPath = fileURLToPath(new URL('./mac-command-worker.js', import.meta.url));
 
-export async function startMacCommand({ command, workspace, signal, onData }) {
+function commandEnvironment() {
+    const { homedir, username } = userInfo();
+    const paths = (process.env.PATH ?? '').split(delimiter).filter(isAbsolute);
+    paths.push(dirname(process.execPath), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin');
+    return { PATH: [...new Set(paths)].join(delimiter), HOME: homedir, USER: username, LOGNAME: username,
+        LC_ALL: 'en_US.UTF-8', TERM: 'dumb', PYTHONUNBUFFERED: '1' };
+}
+
+export async function startMacCommand({ plan, workspace, signal, onData }) {
     if (signal.aborted) throw new ToolError('CALL_EXPIRED');
     if (process.platform !== 'darwin') throw new ToolError('COMMAND_RUNTIME_UNAVAILABLE');
     const child = fork(workerPath, [], {
-        detached: true, execArgv: [], env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' },
+        detached: true, execArgv: [], env: commandEnvironment(),
         stdio: ['pipe', 'pipe', 'pipe', 'ipc']
     });
     const started = Promise.withResolvers();
-    let closed = false;
-    const completed = new Promise(resolve => child.once('close', (code, signal) => {
-        closed = true;
+    let exited = false;
+    let commandExit;
+    const completed = new Promise(resolve => child.once('close', (code, name) => {
         started.reject(new ToolError('COMMAND_START_FAILED'));
-        resolve(code ?? (signal ? 128 + (constants.signals[signal] ?? 0) : null));
+        resolve(commandExit ?? code ?? (name ? 128 + (constants.signals[name] ?? 0) : null));
     }));
-    child.stdout.on('data', onData);
-    child.stderr.on('data', onData);
+    child.stdout.on('data', chunk => onData(chunk, 'stdout'));
+    child.stderr.on('data', chunk => onData(chunk, 'stderr'));
     child.stdin.on('error', () => {});
     child.on('error', () => started.reject(new ToolError('COMMAND_START_FAILED')));
     child.on('message', message => {
-        if (message.ready === true) started.resolve(message.interactive === true);
+        if (Number.isSafeInteger(message.pid)) started.resolve(message.pid);
         if (message.error) started.reject(new ToolError(message.error));
+        if (Number.isSafeInteger(message.exit_code)) {
+            commandExit = message.exit_code;
+            try { signalGroup('SIGKILL'); } catch { child.kill('SIGKILL'); }
+        }
     });
 
     function signalGroup(name) {
-        if (closed || !child.pid) return false;
+        if (exited || !child.pid) return false;
         try {
             return process.kill(-child.pid, name);
         } catch (error) {
@@ -37,6 +50,17 @@ export async function startMacCommand({ command, workspace, signal, onData }) {
             throw new ToolError('OUTCOME_UNKNOWN');
         }
     }
+
+    child.once('exit', () => {
+        try { signalGroup('SIGKILL'); } catch { /* The caller already lost the worker. */ }
+        exited = true;
+        // A child that left the group must not hold the session's read pipes open indefinitely.
+        const drain = setTimeout(() => {
+            child.stdout.destroy();
+            child.stderr.destroy();
+        }, 500).unref();
+        child.once('close', () => clearTimeout(drain));
+    });
 
     async function stop() {
         signalGroup('SIGKILL');
@@ -47,13 +71,12 @@ export async function startMacCommand({ command, workspace, signal, onData }) {
     signal.addEventListener('abort', abort, { once: true });
     try {
         if (signal.aborted) throw new ToolError('CALL_EXPIRED');
-        child.send({ command, workspace }, error => {
+        child.send({ plan, workspace }, error => {
             if (error) started.reject(new ToolError('COMMAND_START_FAILED'));
         });
-        const interactive = await started.promise;
+        const pid = await started.promise;
         if (signal.aborted) throw new ToolError('CALL_EXPIRED');
-        if (!interactive) child.stdin.end();
-        return { input: interactive ? child.stdin : null, completed, stop, interrupt: () => signalGroup('SIGINT') };
+        return { pid, input: child.stdin, completed, stop, interrupt: () => signalGroup('SIGINT') };
     } catch (error) {
         await stop();
         throw error;

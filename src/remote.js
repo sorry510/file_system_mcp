@@ -106,7 +106,9 @@ function connect({ url, deviceKey }, probeMarker, respond, signal) {
 
         socket.once('open', () => {
             wasConnected = true;
-            socket.send(JSON.stringify({ type: 'ready', tool_protocol_version: toolProtocolVersion, native_commands: true }));
+            socket.send(JSON.stringify({
+                type: 'ready', tool_protocol_version: toolProtocolVersion, native_commands: true, shell_commands: true
+            }));
             console.log(`Connected to the MCP gateway. Probe marker: ${probeMarker}`);
 
             heartbeat = setInterval(() => {

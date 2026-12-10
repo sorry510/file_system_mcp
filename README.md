@@ -24,11 +24,11 @@ Shell 中已设置的同名环境变量优先。使用 `openssl rand -hex 32` �
 
 ## 文件和命令会话
 
-在 Mac 的配置文件中用 `MAC_MCP_WORKSPACE` 指定一个绝对目录，启用目录、文件读取和图片预览。网页 MCP 通过 OAuth 授权，Mac CLI 用设备密钥连接网关。通过认证的调用在本机配置的范围内执行，CLI 可以在后台运行。 [工具与访问范围](doc/stages/stage-07-desktop-commander-compatibility.md)
+在 Mac 的配置文件中用 `MAC_MCP_WORKSPACE` 指定一个绝对目录，启用目录、文件读取和图片预览。网页 MCP 通过 OAuth 授权，Mac CLI 用设备密钥连接网关。使用命令工具时，在 Mac 的交互终端运行 `npm start`，以便批准操作。 [工具与访问范围](doc/stages/stage-07-desktop-commander-compatibility.md)
 
 文件工具支持大文本续读、批量预览、Excel 和 Word 读写、PDF 页面操作、移动和搜索。用 `MAC_MCP_WORKSPACE` 指定可读写的项目目录。工作区设为全盘、主目录或主目录的上级时，文件工具只允许读取。 [文件操作与配置](doc/stages/stage-08-file-operations.md)
 
-Stage 9 直接在 Mac 本机运行受控系统命令。使用 `start_process` 启动白名单中的工具，可以读取新输出、发送输入或终止会话。文件参数沿用已配置的读取工作区。 [Stage 9 命令白名单与 WSS 日志](doc/stages/stage-09-command-sessions.md)
+Stage 9 通过 Mac 本机 Shell 运行已安装的命令和脚本，支持管道、重定向、增量输出、交互和终止。命令在 Mac 终端批准后运行。 [Stage 9 命令接口、授权与 WSS 日志](doc/stages/stage-09-command-sessions.md)
 
 Stage 10 在 ChatGPT 网页内提供文件预览、按需展开的目录树和 Markdown 编辑。运行 `read_file` 或 `list_directory` 打开面板。Markdown 写入受工作区和文件版本约束。 [Stage 10 网页文件面板](doc/stages/stage-10-workspace-ui.md)
 

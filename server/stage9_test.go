@@ -6,10 +6,13 @@ import (
 	"io"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -48,17 +51,22 @@ func TestStage9MacCommandsThroughGateway(t *testing.T) {
 	const inputMarker = "stage9-local-input-fixture"
 	logFile := filepath.Join(workspace, "fixture log.txt")
 	writeStage3File(t, logFile, outputMarker+"\n")
-	if err := os.Symlink(t.TempDir(), filepath.Join(workspace, "outside")); err != nil {
-		t.Fatal(err)
-	}
+	writeStage3File(t, filepath.Join(workspace, "python sample.py"), "print(21 * 2)\n")
+	writeStage3File(t, filepath.Join(workspace, "private-fixture.txt"), "private output requires approval\n")
 
-	markers, _ := g.startCLI(t, ctx, node, cert, "MAC_MCP_WORKSPACE="+workspace)
+	var denyNext atomic.Bool
+	markers, _ := g.startCLIProcess(t, ctx, node, cert, func(code string) string {
+		if denyNext.Swap(false) {
+			return ""
+		}
+		return code
+	}, "MAC_MCP_WORKSPACE="+workspace)
 	marker := nextCLIMarker(t, ctx, markers)
 	waitForCLIPing(t, ctx, session, marker)
 	call := func(tool string, args map[string]any) toolOutcome { return callDeviceTool(ctx, session, tool, args) }
-	start := func(command string) processState {
+	start := func(command string, timeout int) processOutput {
 		t.Helper()
-		return stage3Result[processState](t, call(startProcessTool, map[string]any{"command": command, "timeout_ms": 0, "verbose_timing": true}))
+		return stage3Result[processOutput](t, call(startProcessTool, map[string]any{"command": command, "timeout_ms": timeout, "verbose_timing": true}))
 	}
 	readUntil := func(pid int, ready func(processOutput, string) bool) string {
 		t.Helper()
@@ -69,27 +77,55 @@ func TestStage9MacCommandsThroughGateway(t *testing.T) {
 			if ready(page, text) {
 				return text
 			}
-			if page.Status != "running" || ctx.Err() != nil {
+			if (page.Status != "running" && page.Status != "waiting_for_input") || ctx.Err() != nil {
 				t.Fatal("the native command did not provide its expected output")
 			}
 		}
 	}
 
 	requireToolError(t, call(startProcessTool, map[string]any{"command": "rm fixture"}), "COMMAND_DENIED")
-	requireToolError(t, call(startProcessTool, map[string]any{"command": "ls outside"}), "PATH_SYMLINK")
-	manages := stage3Result[processList](t, call(listProcessesTool, nil))
+	requireToolError(t, call(startProcessTool, map[string]any{"command": "printf ok | /bin/rm fixture", "shell": "bash"}), "COMMAND_DENIED")
+	denyNext.Store(true)
+	requireToolError(t, call(startProcessTool, map[string]any{"command": "cat private-fixture.txt"}), "APPROVAL_DENIED")
+	manages := stage3Result[processList](t, call(listSessionsTool, nil))
 	if len(manages.Sessions) != 0 {
 		t.Fatal("a rejected command created a session")
 	}
-	platform := start("uname -s")
-	native := readUntil(platform.PID, func(page processOutput, _ string) bool {
-		return page.Status == "exited" && page.ExitCode != nil && *page.ExitCode == 0 && !*page.HasMore
-	})
-	if strings.TrimSpace(native) != "Darwin" || platform.DurationMS == nil {
+	platform := start("uname -s", 1000)
+	if strings.TrimSpace(*platform.Output) != "Darwin" || platform.DurationMS == nil || platform.Status != "finished" {
 		t.Fatal("start_process did not run the native macOS utility")
 	}
+	if _, err := exec.LookPath("python3"); err == nil {
+		pipeline := stage3Result[processOutput](t, call(startProcessTool, map[string]any{
+			"command":    `python3 "python sample.py" | tr -d '\n' > result.txt && cat result.txt`,
+			"timeout_ms": 60_000, "shell": "/bin/bash",
+		}))
+		if *pipeline.Output != "42" || pipeline.Status != "finished" || pipeline.Shell != "/bin/bash" {
+			t.Fatal("Python script, pipeline and redirection did not use the selected Mac shell")
+		}
+		if data, err := os.ReadFile(filepath.Join(workspace, "result.txt")); err != nil || string(data) != "42" {
+			t.Fatal("the shell did not use the configured working directory")
+		}
+		repl := start("python3 -i -q", 3000)
+		if repl.Status != "waiting_for_input" || !strings.Contains(*repl.Output, ">>> ") {
+			t.Fatal("the Python REPL prompt was not detected")
+		}
+		replied := stage3Result[processOutput](t, call(interactProcessTool, map[string]any{
+			"pid": repl.PID, "input": "print(40 + 2)", "wait_for_prompt": true,
+		}))
+		if replied.Status != "waiting_for_input" || !strings.Contains(*replied.Output, "42\n") {
+			t.Fatal("the Python REPL did not return the new answer and prompt")
+		}
+		stage3Result[processState](t, call(stopProcessTool, map[string]any{"pid": repl.PID}))
+	} else {
+		t.Log("python3 unavailable; testing the remaining shell features")
+	}
+	environment := start(`test -z "${MAC_MCP_DEVICE_KEY+x}" && printf 'no-device-credential'`, 1000)
+	if *environment.Output != "no-device-credential" || environment.ExitCode == nil || *environment.ExitCode != 0 {
+		t.Fatal("the command inherited the device credential")
+	}
 
-	watching := start(`tail -n 1 -f "fixture log.txt"`)
+	watching := start(`tail -n 1 -f "fixture log.txt"`, 0)
 	if watching.Status != "running" {
 		t.Fatal("tail did not remain active after start_process")
 	}
@@ -114,17 +150,67 @@ func TestStage9MacCommandsThroughGateway(t *testing.T) {
 		t.Fatal("force_terminate did not stop the native command session")
 	}
 
-	echo := start("cat")
-	stage3Result[processState](t, call(interactProcessTool, map[string]any{"pid": echo.PID, "input": inputMarker}))
+	echo := start("cat", 0)
+	denyNext.Store(true)
+	requireToolError(t, call(interactProcessTool, map[string]any{"pid": echo.PID, "input": "denied input"}), "APPROVAL_DENIED")
+	interaction := stage3Result[processOutput](t, call(interactProcessTool, map[string]any{"pid": echo.PID, "input": inputMarker}))
+	if strings.TrimSpace(*interaction.Output) != inputMarker {
+		t.Fatal("interact_with_process did not return the reply to its input")
+	}
 	result := readUntil(echo.PID, func(_ processOutput, text string) bool { return strings.Contains(text, inputMarker) })
 	if strings.TrimSpace(result) != inputMarker {
 		t.Fatal("input was not sent as data")
 	}
-	stage3Result[processState](t, call(interactProcessTool, map[string]any{"pid": echo.PID, "input": "\x04", "timeout_ms": 0}))
-	readUntil(echo.PID, func(page processOutput, _ string) bool { return page.Status == "exited" })
+	stage3Result[processOutput](t, call(interactProcessTool, map[string]any{"pid": echo.PID, "input": "\x04", "timeout_ms": 0}))
+	readUntil(echo.PID, func(page processOutput, _ string) bool { return page.Status == "finished" })
 
-	long := start("sleep 30")
-	requireToolError(t, call(interactProcessTool, map[string]any{"pid": long.PID, "input": "unexpected-input"}), "PROCESS_INPUT_CLOSED")
+	virtual := start("node:local", 1000)
+	if virtual.PID >= 0 || virtual.Status != "waiting_for_input" {
+		t.Fatal("node:local did not open a virtual session")
+	}
+	for _, script := range []string{"globalThis.sample = 5; console.log(sample)", "console.log(typeof sample)"} {
+		replied := stage3Result[processOutput](t, call(interactProcessTool, map[string]any{"pid": virtual.PID, "input": script, "timeout_ms": 2000}))
+		expected := "5"
+		if strings.Contains(script, "typeof") {
+			expected = "undefined"
+		}
+		if strings.TrimSpace(*replied.Output) != expected || replied.Status != "waiting_for_input" {
+			t.Fatal("node:local did not execute each script in a fresh process")
+		}
+	}
+	stage3Result[processState](t, call(stopProcessTool, map[string]any{"pid": virtual.PID}))
+
+	long := start("sleep 30", 0)
+	processes := stage3Result[macProcessList](t, call(listMacProcessesTool, nil))
+	found := false
+	for _, process := range processes.Processes {
+		found = found || process.PID == long.PID
+	}
+	if !found {
+		t.Fatal("list_processes did not contain the operating system PID returned by start_process")
+	}
+	requireToolError(t, call(killProcessTool, map[string]any{"pid": 1}), "COMMAND_DENIED")
+	if os.Getuid() != 0 {
+		target := exec.CommandContext(ctx, "/bin/sleep", "30")
+		if err := target.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = target.Process.Kill() })
+		ended := make(chan error, 1)
+		go func() { ended <- target.Wait() }()
+		denyNext.Store(true)
+		requireToolError(t, call(killProcessTool, map[string]any{"pid": target.Process.Pid}), "APPROVAL_DENIED")
+		killed := stage3Result[processID](t, call(killProcessTool, map[string]any{"pid": target.Process.Pid}))
+		if killed.PID != target.Process.Pid {
+			t.Fatal("kill_process returned a different PID")
+		}
+		select {
+		case <-ended:
+		case <-ctx.Done():
+			t.Fatal("the independently started fixture did not exit")
+		}
+	}
+
 	select {
 	case conn := <-g.agentConnections:
 		_ = conn.Close()
@@ -136,6 +222,13 @@ func TestStage9MacCommandsThroughGateway(t *testing.T) {
 	}
 	waitForCLIPing(t, ctx, session, marker)
 	requireToolError(t, call(readProcessTool, map[string]any{"pid": long.PID}), "PROCESS_NOT_FOUND")
+	if stopped := call(stopProcessTool, map[string]any{"pid": long.PID}); stopped.err != nil || stopped.result == nil || stopped.result.IsError {
+		t.Fatal("force_terminate did not handle an already disconnected session")
+	}
+	check := exec.CommandContext(ctx, "/bin/ps", "-p", strconv.Itoa(long.PID), "-o", "pid=")
+	if data, _ := check.Output(); strings.TrimSpace(string(data)) != "" {
+		t.Fatal("disconnect did not terminate the process group")
+	}
 	text := logs.String()
 	for _, event := range []string{"process_started", "process_output", "process_input", "process_exited", "process_terminated"} {
 		if !strings.Contains(text, "agent_ws event="+event) {

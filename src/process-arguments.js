@@ -4,17 +4,21 @@ const integer = (min, max) => value => Number.isSafeInteger(value) && value >= m
 const boolean = value => typeof value === 'boolean';
 const input = value => typeof value === 'string' && value.isWellFormed() && !value.includes('\0') && Buffer.byteLength(value) <= MAX_CONTENT_BYTES;
 const pid = integer(1, 2147483647);
-const wait = { timeout_ms: integer(0, 10_000), verbose_timing: boolean };
+const sessionPID = value => pid(value) || integer(-2147483647, -1000)(value);
+const wait = { timeout_ms: integer(0, 2147483647), verbose_timing: boolean };
 const tools = new Map([
     ['start_process', [{ command: value => input(value) && value.trim().length > 0 }, {
-        ...wait, origin: value => value === 'ui' || value === 'llm'
+        ...wait, shell: value => typeof value === 'string' && /^(?:\/bin\/)?(?:bash|zsh|sh)$/.test(value),
+        origin: value => value === 'ui' || value === 'llm'
     }]],
-    ['read_process_output', [{ pid }, {
+    ['read_process_output', [{ pid: sessionPID }, {
         ...wait, offset: integer(-2147483647, 2147483647), length: integer(1, 1000), cursor: integer(0, Number.MAX_SAFE_INTEGER)
     }]],
-    ['interact_with_process', [{ pid, input }, { ...wait, wait_for_prompt: boolean }]],
-    ['force_terminate', [{ pid }]],
-    ['list_sessions', [{}]]
+    ['interact_with_process', [{ pid: sessionPID, input }, { ...wait, wait_for_prompt: boolean }]],
+    ['force_terminate', [{ pid: sessionPID }]],
+    ['list_sessions', [{}]],
+    ['list_processes', [{}]],
+    ['kill_process', [{ pid }]]
 ]);
 
 export function isProcessTool(tool) {

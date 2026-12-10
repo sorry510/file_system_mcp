@@ -1,6 +1,8 @@
 import { EventEmitter } from 'node:events';
-import { randomInt } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import { approveLocally } from './approval.js';
 import { planMacCommand } from './mac-command-policy.js';
+import { killMacProcess, listMacProcesses } from './mac-processes.js';
 import { startMacCommand } from './mac-runtime.js';
 import { createProcessOutput } from './process-output.js';
 import { ToolError } from './tool-protocol.js';
@@ -9,11 +11,16 @@ const maxSessions = 4;
 const processLifetime = 30 * 60_000;
 const completedLifetime = 5 * 60_000;
 const defaultWait = 1000;
+const maxWait = 50_000;
 
 function stateOf(session) {
+    const waiting = session.status === 'running' &&
+        (session.type === 'node:local' || session.output.promptSince(session.lastInputCursor ?? 0));
     return {
         pid: session.pid, status: session.status, exit_code: session.exitCode,
-        output_bytes: session.output.total, earliest_cursor: session.output.oldest
+        output_bytes: session.output.total, earliest_cursor: session.output.oldest,
+        type: session.type, shell: session.shell, runtimeMs: Math.round(performance.now() - session.startedAt),
+        waiting_for_input: waiting, isBlocked: waiting, timeoutMs: session.nodeTimeout
     };
 }
 
@@ -32,24 +39,29 @@ function remaining(deadline) {
 }
 
 async function waitFor(session, predicate, wait, deadline, signal) {
-    const time = Math.min(wait, remaining(deadline));
+    const limit = Math.min(maxWait, remaining(deadline));
+    const time = Math.min(wait, limit);
+    let expired = false;
     if (time > 0 && !signal.aborted && session.status === 'running' && !predicate()) {
-        await new Promise(resolve => {
-            function finish() {
+        expired = await new Promise(resolve => {
+            function finish(timedOut = false) {
                 clearTimeout(timer);
                 session.events.removeListener('update', check);
-                signal.removeEventListener('abort', finish);
-                resolve();
+                signal.removeEventListener('abort', abort);
+                resolve(timedOut);
             }
             function check() {
                 if (session.status !== 'running' || predicate()) finish();
             }
-            const timer = setTimeout(finish, time);
+            const abort = () => finish();
+            const timer = setTimeout(() => finish(true), time);
             session.events.on('update', check);
-            signal.addEventListener('abort', finish, { once: true });
+            signal.addEventListener('abort', abort, { once: true });
         });
     }
     if (signal.aborted) throw new ToolError('CALL_EXPIRED');
+    if (expired && time < wait) return { waitCapped: true, waitLimitMs: limit };
+    return { waitCapped: false, waitExpired: expired };
 }
 
 function writeInput(session, input, deadline, signal) {
@@ -86,6 +98,8 @@ function writeInput(session, input, deadline, signal) {
 
 export function createCommandSessions(workspace) {
     const sessions = new Map();
+    let starting;
+    let nextNodePID = -1000;
 
     function evict(session) {
         clearTimeout(session.expiry);
@@ -95,7 +109,7 @@ export function createCommandSessions(workspace) {
     function finish(session, status, exitCode) {
         if (session.status !== 'running') return;
         clearTimeout(session.timer);
-        session.transport.input?.destroy();
+        session.transport?.input.destroy();
         session.output.finish();
         session.status = status;
         session.exitCode = exitCode;
@@ -111,7 +125,7 @@ export function createCommandSessions(workspace) {
         if (session.stopping) return session.stopping;
         session.stopping = (async () => {
             try {
-                await session.transport.stop();
+                await session.transport?.stop();
                 finish(session, status, null);
             } catch {
                 report(session, 'process_cleanup_failed');
@@ -133,29 +147,41 @@ export function createCommandSessions(workspace) {
     }
 
     async function start(args, deadline, signal, log) {
-        const plan = planMacCommand(args.command);
-        if ((plan.file || plan.directory) && !workspace) throw new ToolError('WORKSPACE_DISABLED');
-        const time = remaining(deadline);
-        if (!time || signal.aborted) throw new ToolError('CALL_EXPIRED');
+        if (process.platform !== 'darwin') throw new ToolError('COMMAND_RUNTIME_UNAVAILABLE');
+        const virtual = args.command.trim() === 'node:local';
+        const plan = virtual ? null : await planMacCommand(args.command, args.shell);
         const startedAt = performance.now();
 
-        if (sessions.size >= maxSessions) {
-            const completed = [...sessions.values()].find(session => session.status !== 'running' && session.status !== 'starting');
-            if (!completed) throw new ToolError('PROCESS_LIMIT');
-            evict(completed);
+        const completed = sessions.size >= maxSessions && [...sessions.values()].find(session => session.status !== 'running');
+        if (sessions.size >= maxSessions && !completed) throw new ToolError('PROCESS_LIMIT');
+        if (!virtual) {
+            await approveLocally({
+                tool: 'start_process', command: args.command, shell: plan.executable, cwd: workspace?.root ?? process.cwd()
+            }, deadline, signal);
         }
-        let pid;
-        do { pid = randomInt(1, 2147483647); } while (sessions.has(pid));
+        const time = remaining(deadline);
+        if (!time || signal.aborted) throw new ToolError('CALL_EXPIRED');
+        if (completed) evict(completed);
         const session = {
-            pid, status: 'starting', exitCode: null, output: createProcessOutput(), log,
-            events: new EventEmitter(), lastOutputLog: -Infinity
+            status: 'starting', exitCode: null, output: createProcessOutput(), log, startedAt,
+            type: virtual ? 'node:local' : 'process', events: new EventEmitter(), lastOutputLog: -Infinity
         };
-        sessions.set(pid, session);
+        if (virtual) {
+            session.pid = nextNodePID--;
+            session.nodeTimeout = args.timeout_ms || 30_000;
+            session.status = 'running';
+            sessions.set(session.pid, session);
+            session.timer = setTimeout(() => { void terminate(session, 'timed_out').catch(() => {}); }, processLifetime).unref();
+            report(session, 'process_started');
+            return { ...timedState(session, args, startedAt), ...session.output.page({}), waitCapped: false };
+        }
+        session.shell = plan.executable;
+        starting = session;
         const startup = AbortSignal.any([signal, AbortSignal.timeout(time)]);
         session.startup = startMacCommand({
-            command: args.command, workspace, signal: startup,
-            onData(chunk) {
-                session.output.push(chunk);
+            plan, workspace, signal: startup,
+            onData(chunk, stream) {
+                session.output.push(chunk, stream);
                 if (session.status === 'running' && performance.now() - session.lastOutputLog >= 500) {
                     session.lastOutputLog = performance.now();
                     report(session, 'process_output');
@@ -165,52 +191,116 @@ export function createCommandSessions(workspace) {
         });
         try {
             session.transport = await session.startup;
-        } catch (error) {
-            evict(session);
-            session.status = 'failed';
-            report(session, 'process_failed');
-            throw error;
+        } finally {
+            starting = undefined;
         }
+        session.pid = session.transport.pid;
+        const old = sessions.get(session.pid);
+        if (old) evict(old);
+        sessions.set(session.pid, session);
         session.status = 'running';
         report(session, 'process_started');
         session.timer = setTimeout(() => { void terminate(session, 'timed_out').catch(() => {}); }, processLifetime).unref();
         void watch(session);
-        await waitFor(session, () => session.output.total > 0, args.timeout_ms ?? defaultWait, deadline, signal);
-        return timedState(session, args, startedAt);
+        const wait = await waitFor(session, () => session.output.promptSince(session.output.oldest),
+            args.timeout_ms ?? defaultWait, deadline, signal);
+        return { ...timedState(session, args, startedAt), ...session.output.page({}), ...wait };
+    }
+
+    async function runNode(session, args, deadline, signal, startedAt) {
+        const startupTime = remaining(deadline);
+        if (!startupTime || signal.aborted) throw new ToolError('CALL_EXPIRED');
+        const output = createProcessOutput();
+        const transport = await startMacCommand({
+            plan: { executable: process.execPath, args: ['--input-type=module', '-'], node: true },
+            signal: AbortSignal.any([signal, AbortSignal.timeout(startupTime)]),
+            onData: (chunk, stream) => output.push(chunk, stream)
+        });
+        if (session.status !== 'running') {
+            await transport.stop();
+            throw new ToolError('PROCESS_INPUT_CLOSED');
+        }
+        const time = Math.min(args.timeout_ms ?? session.nodeTimeout, maxWait, remaining(deadline));
+        const runSignal = AbortSignal.any([signal, AbortSignal.timeout(time)]);
+        session.transport = transport;
+        session.output = output;
+        session.exitCode = null;
+        let running;
+        try {
+            transport.input.end(args.input);
+            report(session, 'process_input');
+            let stop;
+            const aborted = new Promise(resolve => {
+                stop = () => resolve(null);
+                if (runSignal.aborted) stop();
+                else runSignal.addEventListener('abort', stop, { once: true });
+            });
+            try {
+                const result = await Promise.race([transport.completed, aborted]);
+                running = result === null;
+                if (running) await transport.stop();
+                session.exitCode = result;
+            } finally {
+                runSignal.removeEventListener('abort', stop);
+            }
+        } finally {
+            session.transport = undefined;
+            output.finish();
+        }
+        if (signal.aborted) throw new ToolError('CALL_EXPIRED');
+        if (output.total > 0) report(session, 'process_output');
+        return { ...timedState(session, args, startedAt), ...output.page({}), waitCapped: false,
+            ...(running ? { script_timed_out: true } : {}) };
     }
 
     return {
         async call(tool, args, deadline, signal, log) {
             if (tool === 'start_process') return start(args, deadline, signal, log);
             if (!remaining(deadline) || signal.aborted) throw new ToolError('CALL_EXPIRED');
+            if (process.platform !== 'darwin') throw new ToolError('COMMAND_RUNTIME_UNAVAILABLE');
             if (tool === 'list_sessions') {
-                return { sessions: [...sessions.values()].map(stateOf) };
+                return { sessions: [...sessions.values()].filter(session => session.status === 'running').map(stateOf) };
             }
+            if (tool === 'list_processes') return listMacProcesses(deadline, signal);
             const session = sessions.get(args.pid);
+            if (tool === 'kill_process' && session?.status !== 'running') return killMacProcess(args.pid, deadline, signal);
             if (!session) throw new ToolError('PROCESS_NOT_FOUND');
             const startedAt = performance.now();
             if (tool === 'interact_with_process') {
+                if (session.status !== 'running') throw new ToolError('PROCESS_INPUT_CLOSED');
+                if (session.type === 'node:local' || (args.input !== '\x03' && args.input !== '\x04')) {
+                    await approveLocally({ tool, pid: args.pid, input: args.input }, deadline, signal);
+                }
+                if (session.type === 'node:local') return runNode(session, args, deadline, signal, startedAt);
                 const before = session.output.total;
+                const atPrompt = session.output.promptSince(session.lastInputCursor ?? 0);
+                const waitForPrompt = args.wait_for_prompt ?? atPrompt;
                 await writeInput(session, args.input, deadline, signal);
+                session.lastInputCursor = before;
                 report(session, 'process_input');
-                await waitFor(session, () => session.output.total > before &&
-                    (!args.wait_for_prompt || session.output.promptSince(before)), args.timeout_ms ?? defaultWait, deadline, signal);
-                return timedState(session, args, startedAt);
+                const wait = await waitFor(session, () => session.output.total > before &&
+                    (!waitForPrompt || session.output.promptSince(before)), args.timeout_ms ?? 8000, deadline, signal);
+                if (waitForPrompt && session.output.promptSince(before) && remaining(deadline) > 20) {
+                    // A REPL can deliver the next prompt on stderr just ahead of its stdout.
+                    await delay(20);
+                    if (signal.aborted) throw new ToolError('CALL_EXPIRED');
+                }
+                return { ...timedState(session, args, startedAt), ...session.output.page({ cursor: before }), ...wait };
             }
             if (tool === 'read_process_output') {
-                await waitFor(session, () => session.output.page(args).output.length > 0, args.timeout_ms ?? defaultWait, deadline, signal);
+                const wait = args.offset ? { waitCapped: false } : await waitFor(session,
+                    () => session.output.hasOutput(args), args.timeout_ms ?? 5000, deadline, signal);
                 if (sessions.get(args.pid) !== session) throw new ToolError('PROCESS_NOT_FOUND');
-                return { ...timedState(session, args, startedAt), ...session.output.page(args, true) };
+                return { ...timedState(session, args, startedAt), ...session.output.page(args, true), ...wait };
             }
             await terminate(session, 'terminated');
             return stateOf(session);
         },
         async close() {
+            await starting?.startup.catch(() => {});
             const active = [...sessions.values()];
             await Promise.all(active.map(async session => {
                 evict(session);
-                await session.startup.catch(() => {});
-                if (!session.transport) return;
                 if (session.status === 'running') {
                     try {
                         await terminate(session, 'terminated');

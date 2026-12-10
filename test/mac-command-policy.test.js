@@ -2,19 +2,27 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { planMacCommand } from '../src/mac-command-policy.js';
 
-test('resolves native utilities with predefined argument shapes', () => {
-    assert.deepEqual(planMacCommand('/usr/bin/uname -s'), { executable: '/usr/bin/uname', args: ['-s'] });
-    assert.deepEqual(planMacCommand('ls -la "project files"'), { executable: '/bin/ls', args: ['-la'], directory: 'project files' });
-    assert.deepEqual(planMacCommand('tail -n 20 -f "service log.txt"'), {
-        executable: '/usr/bin/tail', args: ['-n', '20', '-f'], file: 'service log.txt'
+test('runs reviewed shell text as written using a system shell', async () => {
+    const command = 'cd "sample folder" && python3 script.py | sort > output.txt';
+    assert.deepEqual(await planMacCommand(command, 'bash'), {
+        executable: '/bin/bash', args: ['--noprofile', '--norc', '-c', command]
     });
-    assert.deepEqual(planMacCommand('cat'), { executable: '/bin/cat', args: [], interactive: true });
+    const quoted = 'printf "%s\\n" "rm is data"';
+    assert.deepEqual(await planMacCommand(quoted, '/bin/zsh'), {
+        executable: '/bin/zsh', args: ['-f', '-c', quoted]
+    });
+    for (const script of ['bash run.sh', `sh -c 'printf hello | wc -c'`, 'env LANG=C python3 sample.py',
+        'source .venv/bin/activate && python sample.py', 'find . -type f -exec wc -l {} +',
+        `printf 'line\\0' | xargs -0 echo`]) {
+        assert.equal((await planMacCommand(script, 'sh')).args.at(-1), script);
+    }
+    await assert.rejects(planMacCommand('pwd', '/tmp/untrusted-shell'), { message: 'SHELL_UNSUPPORTED' });
 });
 
-test('rejects unsupported executables, flags, shell syntax and out-of-scope file paths', () => {
-    for (const command of ['rm fixture', 'sudo uname', 'sh -c uname', 'python3 sample.py', '/tmp/uname -s',
-        'uname -s | cat', 'ls ../outside', 'ls -R', 'tail -F service.log', 'head -n 1001 sample.txt', 'sleep 1801']) {
-        assert.throws(() => planMacCommand(command), /COMMAND_DENIED|INVALID_PATH/);
+test('blocks direct and nested dangerous programs and unreadable shell text', async () => {
+    for (const command of ['rm fixture', 'sudo uname', 'echo ok | /bin/rm fixture',
+        'echo "$(rm fixture)"', 'command rm fixture', 'env rm fixture',
+        `sh -c 'printf hello && rm fixture'`, 'find . -exec rm {} +', 'exec rm fixture', 'printf "incomplete']) {
+        await assert.rejects(planMacCommand(command, 'sh'), { message: 'COMMAND_DENIED' });
     }
-    assert.throws(() => planMacCommand('cat /some/absolute/path'), { message: 'INVALID_PATH' });
 });
