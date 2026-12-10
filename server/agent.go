@@ -6,10 +6,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/coder/websocket"
@@ -20,8 +23,8 @@ const (
 	agentPath           = "/agent"
 	toolProtocolVersion = 3
 	agentReadyWait      = 5 * time.Second
-	agentPingEvery      = 20 * time.Second
-	agentPongWait       = 5 * time.Second
+	agentPingEvery      = 15 * time.Second
+	agentPongWait       = 12 * time.Second
 	deviceCallWait      = 5 * time.Second
 	fileCallWait        = 25 * time.Second
 	processCallWait     = 55 * time.Second
@@ -54,6 +57,7 @@ type agentSession struct {
 	toolProtocolVersion int
 	nativeCommands      bool
 	shellCommands       bool
+	durableTasks        bool
 	pending             *deviceCall
 }
 
@@ -79,6 +83,8 @@ type agentMessage struct {
 	ToolProtocolVersion int              `json:"tool_protocol_version,omitempty"`
 	NativeCommands      bool             `json:"native_commands,omitempty"`
 	ShellCommands       bool             `json:"shell_commands,omitempty"`
+	DurableTasks        bool             `json:"durable_tasks,omitempty"`
+	ConnectionID        string           `json:"connection_id,omitempty"`
 	Result              json.RawMessage  `json:"result,omitempty"`
 	Log                 *agentProcessLog `json:"log,omitempty"`
 	Error               *struct {
@@ -137,6 +143,7 @@ func (a *agentRelay) accept(w http.ResponseWriter, r *http.Request) {
 	message, err := readAgentMessage(readyCtx, conn)
 	cancel()
 	if err != nil || message.Type != "ready" {
+		log.Printf("Mac agent handshake ended source=%s close_code=%d", agentReadSource(err), websocket.CloseStatus(err))
 		return
 	}
 	a.mu.Lock()
@@ -145,16 +152,29 @@ func (a *agentRelay) accept(w http.ResponseWriter, r *http.Request) {
 	session.toolProtocolVersion = message.ToolProtocolVersion
 	session.nativeCommands = message.NativeCommands
 	session.shellCommands = message.ShellCommands
+	session.durableTasks = message.DurableTasks
 	a.mu.Unlock()
 
-	log.Print("Mac agent ready")
-	defer log.Print("Mac agent disconnected")
-	go keepAgentAlive(ctx, conn)
+	connectionID := "-"
+	if markerPattern.MatchString(message.ConnectionID) {
+		connectionID = message.ConnectionID
+	}
+	connectedAt := time.Now()
+	log.Printf("Mac agent ready id=%s", connectionID)
+	go keepAgentAlive(ctx, conn, connectionID, agentPingEvery, agentPongWait)
+	disconnectSource := "invalid_message"
+	closeCode := websocket.StatusCode(-1)
+	defer func() {
+		log.Printf("Mac agent disconnected id=%s source=%s close_code=%d connected_ms=%d",
+			connectionID, disconnectSource, closeCode, time.Since(connectedAt).Milliseconds())
+	}()
 	var logWindow time.Time
 	var logCount int
 	for {
 		message, err := readAgentMessage(ctx, conn)
 		if err != nil {
+			disconnectSource = agentReadSource(err)
+			closeCode = websocket.CloseStatus(err)
 			return
 		}
 		if message.Type == "log" {
@@ -204,21 +224,56 @@ func readAgentMessage(ctx context.Context, conn *websocket.Conn) (agentMessage, 
 	return message, err
 }
 
-func keepAgentAlive(ctx context.Context, conn *websocket.Conn) {
-	ticker := time.NewTicker(agentPingEvery)
+func agentReadSource(err error) string {
+	if err == nil {
+		return "invalid_message"
+	}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "read_timeout"
+	case websocket.CloseStatus(err) != -1:
+		return "close_frame"
+	case errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EPIPE):
+		return "transport_reset"
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "transport_eof"
+	case errors.Is(err, context.Canceled), errors.Is(err, net.ErrClosed):
+		return "connection_closed"
+	default:
+		return "read_error"
+	}
+}
+
+func keepAgentAlive(ctx context.Context, conn *websocket.Conn, connectionID string, interval, timeout time.Duration) {
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	missed := 0
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			pingCtx, cancel := context.WithTimeout(ctx, agentPongWait)
+			pingCtx, cancel := context.WithTimeout(ctx, timeout)
 			err := conn.Ping(pingCtx)
 			cancel()
-			if err != nil {
-				_ = conn.CloseNow()
+			if err == nil {
+				missed = 0
+				continue
+			}
+			if ctx.Err() != nil {
 				return
 			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				missed++
+				log.Printf("Mac agent heartbeat timeout id=%s missed=%d", connectionID, missed)
+				if missed < 2 {
+					continue
+				}
+			} else {
+				log.Printf("Mac agent heartbeat ended id=%s source=%s", connectionID, agentReadSource(err))
+			}
+			_ = conn.CloseNow()
+			return
 		}
 	}
 }
@@ -241,7 +296,7 @@ func (a *agentRelay) call(ctx context.Context, tool string, args any) (json.RawM
 		a.mu.Unlock()
 		return nil, errAgentUpgrade
 	}
-	if isProcessTool(tool) && (!session.nativeCommands || !session.shellCommands) {
+	if isProcessTool(tool) && (!session.nativeCommands || !session.shellCommands || !session.durableTasks) {
 		a.mu.Unlock()
 		return nil, errAgentUpgrade
 	}
@@ -257,7 +312,7 @@ func (a *agentRelay) call(ctx context.Context, tool string, args any) (json.RawM
 		if args, ok := args.(readFileArgs); ok && args.IsURL {
 			timeout = fileCallWait
 		}
-	case startProcessTool, readProcessTool, interactProcessTool, stopProcessTool, listMacProcessesTool, killProcessTool:
+	case startProcessTool, readProcessTool, interactProcessTool, stopProcessTool, listSessionsTool, listMacProcessesTool, killProcessTool:
 		timeout = processCallWait
 	case desktopSnapshotTool, desktopClickTool:
 		timeout = desktopCallWait
@@ -339,7 +394,7 @@ func (message agentMessage) payload() (json.RawMessage, error) {
 			"PDF_RENDERER_UNAVAILABLE", "PDF_RENDER_FAILED",
 			"SENSITIVE_PATH", "INVALID_SEARCH_PATTERN", "SEARCH_NOT_FOUND", "SEARCH_SESSION_LIMIT",
 			"COMMAND_DENIED", "SHELL_UNSUPPORTED", "COMMAND_RUNTIME_UNAVAILABLE", "COMMAND_START_FAILED", "COMMAND_FAILED",
-			"PROCESS_NOT_FOUND", "PROCESS_INPUT_CLOSED", "PROCESS_LIMIT",
+			"PROCESS_NOT_FOUND", "PROCESS_INPUT_CLOSED", "PROCESS_LIMIT", "PROCESS_STORE_ERROR", "PROCESS_ID_AMBIGUOUS",
 			"DESKTOP_DISABLED", "DESKTOP_HELPER_FAILED", "DESKTOP_SESSION_INACTIVE",
 			"SCREEN_PERMISSION_DENIED", "ACCESSIBILITY_PERMISSION_DENIED", "WINDOW_UNAVAILABLE", "WINDOW_CHANGED",
 			"SCREEN_CAPTURE_FAILED", "INVALID_SNAPSHOT", "CONTROL_UNAVAILABLE", "OUTCOME_UNKNOWN":

@@ -38,7 +38,7 @@ async function canWriteWorkspace(root) {
 
 async function managedPaths(config) {
     const protectedPaths = new Set();
-    for (const path of [agentPath, config.envFile, config.desktop?.helper]) {
+    for (const path of [agentPath, config.envFile, config.desktop?.helper, config.taskStoragePath]) {
         if (!path) continue;
         const absolute = resolve(path);
         protectedPaths.add(absolute);

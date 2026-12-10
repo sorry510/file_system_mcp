@@ -6,7 +6,7 @@ import { ToolError } from './tool-protocol.js';
 
 const workerPath = fileURLToPath(new URL('./mac-command-worker.js', import.meta.url));
 
-function commandEnvironment() {
+export function commandEnvironment() {
     const { homedir, username } = userInfo();
     const paths = (process.env.PATH ?? '').split(delimiter).filter(isAbsolute);
     paths.push(dirname(process.execPath), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin');

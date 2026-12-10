@@ -52,7 +52,7 @@ test('the remote CLI authenticates, handles calls, and reconnects over TLS', { t
     writeFileSync(envFile, [
         `MAC_MCP_URL=${url}`, `MAC_MCP_DEVICE_KEY=${deviceKey}`, `MAC_MCP_WORKSPACE=${temp}`, ''
     ].join('\n'), { mode: 0o600 });
-    const env = { ...process.env, NODE_EXTRA_CA_CERTS: cert };
+    const env = { ...process.env, HOME: temp, NODE_EXTRA_CA_CERTS: cert };
     for (const key of Object.keys(env)) {
         if (key.startsWith('MAC_MCP_')) delete env[key];
     }
@@ -69,7 +69,9 @@ test('the remote CLI authenticates, handles calls, and reconnects over TLS', { t
     });
 
     const [first, ready] = await firstConnection;
-    assert.deepEqual(ready, { type: 'ready', tool_protocol_version: 3, native_commands: true, shell_commands: true });
+    assert.match(ready.connection_id, /^[a-f0-9-]{36}$/);
+    assert.deepEqual(ready, { type: 'ready', tool_protocol_version: 3, native_commands: true,
+        shell_commands: true, durable_tasks: true, connection_id: ready.connection_id });
 
     const call = {
         type: 'call',
@@ -123,7 +125,9 @@ test('the remote CLI authenticates, handles calls, and reconnects over TLS', { t
     const secondConnection = once(connected, 'ready', { signal: t.signal });
     first.close(1001);
     const [second, nextReady] = await secondConnection;
-    assert.deepEqual(nextReady, { type: 'ready', tool_protocol_version: 3, native_commands: true, shell_commands: true });
+    assert.match(nextReady.connection_id, /^[a-f0-9-]{36}$/);
+    assert.notEqual(nextReady.connection_id, ready.connection_id);
+    assert.deepEqual(nextReady, { ...ready, connection_id: nextReady.connection_id });
     const next = await sendCall(second, { ...call, id: 'probe-2', expires_at: Date.now() + 5_000 });
     assert.equal(next.id, 'probe-2');
     assert.equal(next.result.marker, initial.result.marker);

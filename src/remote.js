@@ -4,6 +4,7 @@ import WebSocket from 'ws';
 import { createCommandSessions } from './command-sessions.js';
 import { createDesktop, DESKTOP_CLICK, DESKTOP_SNAPSHOT, readDesktopConfig } from './desktop.js';
 import { isProcessTool, validProcessArguments } from './process-arguments.js';
+import { taskStorage } from './process-job-store.js';
 import { MAX_MESSAGE_BYTES, ToolError } from './tool-protocol.js';
 import { isWorkspaceTool, validWorkspaceArguments } from './workspace-arguments.js';
 import { createWorkspaceTools } from './workspace.js';
@@ -27,20 +28,21 @@ export function readRemoteConfig(env) {
 
 export async function runRemote(config, signal) {
     const probeMarker = randomUUID();
-    const workspace = await createWorkspaceTools(config);
-    const commands = createCommandSessions(workspace.readScope);
+    const storage = taskStorage(config.url);
+    const workspace = await createWorkspaceTools({ ...config, taskStoragePath: storage.root });
+    const commands = createCommandSessions(workspace.readScope, storage);
     const desktop = createDesktop(config.desktop);
     const calls = createCallResponder({ probeMarker, workspace, commands, desktop });
     let retryDelay = 1_000;
 
     try {
         while (!signal.aborted) {
-            const wasConnected = await connect(config, probeMarker, calls.respond, signal);
+            const connectedFor = await connect(config, probeMarker, calls.respond, commands.followActive, signal);
             desktop.close();
             workspace.close();
-            await commands.close();
+            await calls.waitForIdle();
             if (signal.aborted) return;
-            if (wasConnected) retryDelay = 1_000;
+            if (connectedFor >= 45_000) retryDelay = 1_000;
 
             console.error(`Reconnecting in ${retryDelay / 1_000}s.`);
             try {
@@ -54,14 +56,15 @@ export async function runRemote(config, signal) {
     } finally {
         desktop.close();
         workspace.close();
-        await commands.close();
         await calls.waitForIdle();
     }
 }
 
 const toolProtocolVersion = 3;
+const heartbeatEvery = 15_000;
+const heartbeatIdle = 45_000;
 
-function connect({ url, deviceKey }, probeMarker, respond, signal) {
+function connect({ url, deviceKey }, probeMarker, respond, followActive, signal) {
     return new Promise((resolve, reject) => {
         const socket = new WebSocket(url, {
             headers: { Authorization: `Bearer ${deviceKey}` },
@@ -72,10 +75,12 @@ function connect({ url, deviceKey }, probeMarker, respond, signal) {
             perMessageDeflate: false
         });
 
-        let wasConnected = false;
+        const connectionID = randomUUID();
+        let connectedAt;
+        let lastInbound;
+        let closeSource = 'peer_or_transport';
         let handshakeFailure;
         let heartbeat;
-        let waitingForPong = false;
         const connection = new AbortController();
         const requestSignal = AbortSignal.any([signal, connection.signal]);
         const log = event => {
@@ -84,11 +89,16 @@ function connect({ url, deviceKey }, probeMarker, respond, signal) {
             }
         };
 
-        const stop = () => socket.terminate();
+        const stop = () => {
+            closeSource = 'client_shutdown';
+            socket.terminate();
+        };
         signal.addEventListener('abort', stop, { once: true });
+        if (signal.aborted) stop();
 
         socket.once('unexpected-response', (_request, response) => {
             const status = response.statusCode;
+            closeSource = `http_${status}`;
             if (status === 401 || status === 403) {
                 handshakeFailure = new Error('The gateway rejected the device credential.');
             } else if (status === 404) {
@@ -100,31 +110,39 @@ function connect({ url, deviceKey }, probeMarker, respond, signal) {
 
         socket.on('error', (error) => {
             if (!signal.aborted && !handshakeFailure) {
-                console.error(`WebSocket connection error (${error.code ?? 'unknown'}).`);
+                if (closeSource === 'peer_or_transport') {
+                    closeSource = typeof error.code === 'string' && /^[A-Z0-9_]+$/.test(error.code) ? error.code : 'transport_error';
+                }
             }
         });
 
         socket.once('open', () => {
-            wasConnected = true;
+            connectedAt = lastInbound = performance.now();
             socket.send(JSON.stringify({
-                type: 'ready', tool_protocol_version: toolProtocolVersion, native_commands: true, shell_commands: true
+                type: 'ready', tool_protocol_version: toolProtocolVersion, native_commands: true, shell_commands: true, durable_tasks: true,
+                connection_id: connectionID
             }));
-            console.log(`Connected to the MCP gateway. Probe marker: ${probeMarker}`);
+            console.log(`Connected to the MCP gateway. Connection ID: ${connectionID}. Probe marker: ${probeMarker}`);
+            void followActive(requestSignal, log).catch(() => {});
 
             heartbeat = setInterval(() => {
-                if (waitingForPong) {
+                if (performance.now() - lastInbound >= heartbeatIdle) {
+                    closeSource = 'heartbeat_idle';
                     socket.terminate();
                     return;
                 }
-                waitingForPong = true;
-                socket.ping();
-            }, 20_000);
+                if (socket.readyState === WebSocket.OPEN) socket.ping();
+            }, heartbeatEvery);
         });
-        socket.on('pong', () => { waitingForPong = false; });
+        const touch = () => { lastInbound = performance.now(); };
+        socket.on('pong', touch);
+        socket.on('ping', touch);
 
         socket.on('message', async (data, isBinary) => {
             if (signal.aborted || socket.readyState !== WebSocket.OPEN) return;
+            touch();
             if (isBinary) {
+                closeSource = 'unexpected_binary';
                 socket.close(1003, 'JSON text expected');
                 return;
             }
@@ -133,6 +151,7 @@ function connect({ url, deviceKey }, probeMarker, respond, signal) {
             try {
                 call = JSON.parse(data.toString());
             } catch {
+                closeSource = 'invalid_json';
                 socket.close(1007, 'Invalid JSON');
                 return;
             }
@@ -143,15 +162,19 @@ function connect({ url, deviceKey }, probeMarker, respond, signal) {
             }
         });
 
-        socket.once('close', () => {
+        socket.once('close', code => {
             connection.abort();
             clearInterval(heartbeat);
             signal.removeEventListener('abort', stop);
+            const connectedFor = connectedAt === undefined ? 0 : Math.round(performance.now() - connectedAt);
+            if (!signal.aborted) {
+                console.error(`${new Date().toISOString()} WebSocket disconnected id=${connectionID} close_code=${code} source=${closeSource} connected_ms=${connectedFor}`);
+            }
             if (handshakeFailure && !signal.aborted) {
                 reject(handshakeFailure);
                 return;
             }
-            resolve(wasConnected);
+            resolve(connectedFor);
         });
     });
 }

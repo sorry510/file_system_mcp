@@ -82,15 +82,16 @@ npx --yes --package ./dist/personal-mac-mcp-0.1.0.tgz -- \
 | 撤回旧设备凭据 | 停止 Mac CLI，在两端写入同一把新 `MAC_MCP_DEVICE_KEY`。重启网关和 Mac CLI。旧设备密钥被拒绝，ChatGPT 重新授权。 |
 | 暂停整个入口 | 对服务运行 `sudo systemctl stop personal-mac-mcp`。前台运行时按 Ctrl+C。恢复网关后 Mac 重连，ChatGPT 重新授权。 |
 
-授权码和访问令牌保存在网关进程内存中，重启会清空。断线期间有结果未知的文件操作或点击时，先在 Mac 确认状态，再发起新调用。Stage 9 的本机命令会话在设备断线后清理。Mac 从睡眠或断网恢复后，等待连接提示，再读取同一份测试文件。 [命令会话运行与日志](stage-09-command-sessions.md)
+授权码和访问令牌保存在网关进程内存中，重启会清空。断线期间有结果未知的文件操作或点击时，先在 Mac 确认状态，再发起新调用。已经启动的本机命令在 WebSocket 断开后继续运行。Mac 重连后调用 `list_sessions` 查询任务。 [任务恢复](stage-09-command-sessions.md#断线恢复)
 
 ## 日志与排错
 
-网关的工具日志记录工具名、调用 ID、状态和毫秒耗时。WSS 下发沿用同一个调用 ID。设备日志记录就绪和断开。使用 systemd 时运行 `sudo journalctl -u personal-mac-mcp -f`。
+网关的工具日志记录工具名、调用 ID、状态和毫秒耗时。WSS 下发沿用同一个调用 ID。Mac 和网关的 WSS 日志可用同一个 `connection_id` 关联，断开时记录连接时长、关闭码和原因。使用 systemd 时运行 `sudo journalctl -u personal-mac-mcp -f`。
 
 1. 检查公网 HTTPS。未认证的 `/mcp` 应返回 `401` 和带资源元数据地址的 `WWW-Authenticate`。元数据应列出同源的 OAuth 发行方。
 2. 若 `server_ping` 成功而 `mac_ping` 报离线，核对 Mac 终端提示、WSS 地址和设备密钥。网关显示 `Mac agent ready` 后再运行 Mac 工具。
 3. 若 `mac_ping` 成功而 `read_file` 失败，按日志中的 `WORKSPACE_DISABLED`、`INVALID_PATH` 或其他工具状态检查 Mac 本机配置。
+4. 若短时间反复重连，对照 Mac 的 `WebSocket disconnected` 与网关的 `Mac agent disconnected` 或 `heartbeat timeout`。`close_code=1006` 表示 Mac 没收到 WebSocket Close 帧。若每次的 `connected_ms` 接近固定值，检查反向代理和负载均衡的 WebSocket 空闲超时或连接时限。
 
 ```sh
 curl -sS -D - -o /dev/null https://mcp.example.com/mcp

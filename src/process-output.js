@@ -30,7 +30,7 @@ function tailStart(bytes, lines) {
     return end + 1;
 }
 
-export function createProcessOutput() {
+export function createProcessOutput(onText) {
     const streams = {
         stdout: { decoder: new StringDecoder('utf8'), tail: '', cursor: 0 },
         stderr: { decoder: new StringDecoder('utf8'), tail: '', cursor: 0 }
@@ -50,7 +50,9 @@ export function createProcessOutput() {
 
     function append(text, stream) {
         if (!text) return;
-        const combined = Buffer.concat([buffer, Buffer.from(text)]);
+        const bytes = Buffer.from(text);
+        onText?.(bytes);
+        const combined = Buffer.concat([buffer, bytes]);
         const drop = nextCharacter(combined, Math.max(0, combined.length - historyBytes));
         for (let index = 0; index < drop; index++) if (combined[index] === newline) oldestLine++;
         oldest += drop;

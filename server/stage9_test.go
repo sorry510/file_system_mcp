@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -54,7 +55,7 @@ func TestStage9MacCommandsThroughGateway(t *testing.T) {
 		"import sys\nassert not any(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr))\nprint(21 * 2)\n")
 
 	// The CLI starts with stdin closed to input and stdout/stderr piped, without a pseudo-terminal.
-	markers, _ := g.startCLI(t, ctx, node, cert, "MAC_MCP_WORKSPACE="+workspace)
+	markers, _ := g.startCLI(t, ctx, node, cert, "HOME="+t.TempDir(), "MAC_MCP_WORKSPACE="+workspace)
 	marker := nextCLIMarker(t, ctx, markers)
 	waitForCLIPing(t, ctx, session, marker)
 	call := func(tool string, args map[string]any) toolOutcome { return callDeviceTool(ctx, session, tool, args) }
@@ -133,6 +134,13 @@ func TestStage9MacCommandsThroughGateway(t *testing.T) {
 	if closeErr := file.Close(); closeErr != nil || writeErr != nil {
 		t.Fatal("could not append the log fixture")
 	}
+	progress := fmt.Sprintf("pid=%d task_id=%s status=running output_bytes=%d", watching.PID, watching.TaskID,
+		len(outputMarker)+1+len("new fixture line\n"))
+	for until := time.Now().Add(3 * time.Second); !strings.Contains(logs.String(), progress); time.Sleep(25 * time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatal("the running task did not report progress over WSS before an output read")
+		}
+	}
 	added := readUntil(watching.PID, func(_ processOutput, text string) bool { return strings.Contains(text, "new fixture line") })
 	if strings.TrimSpace(added) != "new fixture line" {
 		t.Fatal("incremental output did not isolate the appended line")
@@ -209,13 +217,14 @@ func TestStage9MacCommandsThroughGateway(t *testing.T) {
 		t.Fatal("the Mac CLI did not reconnect with the same marker")
 	}
 	waitForCLIPing(t, ctx, session, marker)
-	requireToolError(t, call(readProcessTool, map[string]any{"pid": long.PID}), "PROCESS_NOT_FOUND")
-	if stopped := call(stopProcessTool, map[string]any{"pid": long.PID}); stopped.err != nil || stopped.result == nil || stopped.result.IsError {
-		t.Fatal("force_terminate did not handle an already disconnected session")
+	recovered := stage3Result[processOutput](t, call(readProcessTool, map[string]any{"pid": long.PID, "timeout_ms": 0}))
+	if recovered.TaskID != long.TaskID || recovered.PID != long.PID || recovered.Status != "running" {
+		t.Fatal("disconnect lost the native process or its task identity")
 	}
+	stage3Result[processState](t, call(stopProcessTool, map[string]any{"task_id": long.TaskID}))
 	check := exec.CommandContext(ctx, "/bin/ps", "-p", strconv.Itoa(long.PID), "-o", "pid=")
 	if data, _ := check.Output(); strings.TrimSpace(string(data)) != "" {
-		t.Fatal("disconnect did not terminate the process group")
+		t.Fatal("force_terminate did not terminate the resumed process group")
 	}
 	text := logs.String()
 	for _, event := range []string{"process_started", "process_output", "process_input", "process_exited", "process_terminated"} {

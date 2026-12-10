@@ -62,7 +62,7 @@ Desktop Commander 参考范围是 `remote` 的命令行体验和设备本地执�
 | [6 版本发布与按需扩展](stages/stage-06-alternatives.md) | 有 npm 发布或新增能力的实际需求 | 通过所选项的验证 | 按需 |
 | [7 文件工具与 Desktop Commander 兼容](stages/stage-07-desktop-commander-compatibility.md) | Stage 5 实际可连通 | 读取文本分页或图片、查看目录和文件属性 | 源码已实现，网页版待验收 |
 | [8 文件操作与搜索](stages/stage-08-file-operations.md) | 写入需将工作区设置为具体项目目录 | 在临时工作区验证批量读取、写入、追加、精确编辑、移动、搜索和路径限制 | 源码已实现，网页版待验收 |
-| [9 Mac 本机命令会话](stages/stage-09-command-sessions.md) | Mac CLI 连接网关 | 在无 TTY 的环境中验证 Python 脚本、Shell 组合、输出分页、交互、进程管理、断线清理和 WSS 日志 | 本地端到端通过，网页版待验收 |
+| [9 Mac 本机命令会话](stages/stage-09-command-sessions.md) | Mac CLI 连接网关 | 在无 TTY 的环境中验证 Python 脚本、Shell 组合、输出分页、交互、任务持久化、断线恢复和 WSS 日志 | 本地端到端通过，网页版待验收 |
 | [10 ChatGPT 网页文件面板](stages/stage-10-workspace-ui.md) | OAuth 和 Mac CLI 链路可用，已配置工作区 | 打开目录、按需预览、编辑 Markdown，并验证并发保存冲突 | 本地端到端通过，网页版待验收 |
 
 主线是 **Stage 0 → 1 → 2 → 3 → 5**。Stage 2 完成技术闭环，Stage 3 和 Stage 5 完成个人日用版。Stage 4 通过 Mac 本机配置按需启用，仍用同一个 CLI 启停。Stage 6 包括 Registry 发布和其他扩展。

@@ -6,6 +6,17 @@ import { ToolError } from './tool-protocol.js';
 const exec = promisify(execFile);
 const psOptions = { env: { LC_ALL: 'C' }, timeout: 2000, maxBuffer: 1024 * 1024 };
 
+export async function isMacTaskRunnerAlive(pid, taskID, signal) {
+    if (!Number.isSafeInteger(pid) || pid <= 1) return false;
+    try {
+        const { stdout } = await exec('/bin/ps', ['-ww', '-p', String(pid), '-o', 'command='], { ...psOptions, signal });
+        return stdout.trimEnd().endsWith(`/mac-command-job.js ${taskID}`);
+    } catch (error) {
+        if (signal.aborted) throw new ToolError('CALL_EXPIRED');
+        return error.code !== 1 || Boolean(error.stdout?.trim());
+    }
+}
+
 export async function listMacProcesses(signal) {
     const { stdout } = await exec('/bin/ps', ['-axww', '-o', 'pid=,uid=,%cpu=,%mem=,command='], { ...psOptions, signal });
     const processes = [];

@@ -8,12 +8,14 @@ import (
 	"encoding/pem"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -106,6 +108,83 @@ func requireMarker(t *testing.T, outcome toolOutcome, expected string) {
 	}
 }
 
+func TestAgentHeartbeatToleratesOneMiss(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		peerCtx, stop := context.WithCancel(ctx)
+		defer stop()
+		go keepAgentAlive(peerCtx, conn, testMarker, 120*time.Millisecond, 90*time.Millisecond)
+		for {
+			kind, msg, err := conn.Read(peerCtx)
+			if err != nil || conn.Write(peerCtx, kind, msg) != nil {
+				return
+			}
+		}
+	}))
+	defer server.Close()
+	var pings atomic.Int32
+	recovered := make(chan struct{})
+	conn, _, err := websocket.Dial(ctx, server.URL, &websocket.DialOptions{
+		OnPingReceived: func(context.Context, []byte) bool {
+			count := pings.Add(1)
+			if count == 2 {
+				close(recovered)
+			}
+			return count == 2 || count == 3
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	messages := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() {
+		for {
+			_, msg, err := conn.Read(ctx)
+			if err != nil {
+				done <- err
+				return
+			}
+			messages <- string(msg)
+		}
+	}()
+	select {
+	case <-recovered:
+	case err := <-done:
+		t.Fatalf("one heartbeat miss closed the socket: %v", err)
+	case <-ctx.Done():
+		t.Fatal("the gateway did not send the second heartbeat")
+	}
+	if err := conn.Write(ctx, websocket.MessageText, []byte("still connected")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case msg := <-messages:
+		if msg != "still connected" {
+			t.Fatalf("unexpected echo %q", msg)
+		}
+	case err := <-done:
+		t.Fatalf("the socket closed before the echo: %v", err)
+	case <-ctx.Done():
+		t.Fatal("the gateway did not echo the message after the first miss")
+	}
+	select {
+	case <-done:
+		if ctx.Err() != nil || pings.Load() != 5 {
+			t.Fatalf("connection closed after %d pings, context error %v", pings.Load(), ctx.Err())
+		}
+	case <-ctx.Done():
+		t.Fatal("two consecutive missed heartbeats did not close the connection")
+	}
+}
+
 func TestDeviceRelay(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
@@ -155,7 +234,7 @@ func TestDeviceRelay(t *testing.T) {
 	_ = resp.Body.Close()
 
 	if err := wsjson.Write(ctx, conn, agentMessage{
-		Type: "ready", ToolProtocolVersion: toolProtocolVersion, NativeCommands: true, ShellCommands: true,
+		Type: "ready", ToolProtocolVersion: toolProtocolVersion, NativeCommands: true, ShellCommands: true, DurableTasks: true,
 	}); err != nil {
 		t.Fatal(err)
 	}

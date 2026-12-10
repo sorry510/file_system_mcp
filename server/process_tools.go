@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -34,8 +35,13 @@ type processID struct {
 	PID int `json:"pid"`
 }
 
+type processSelector struct {
+	PID    int    `json:"pid,omitempty"`
+	TaskID string `json:"task_id,omitempty"`
+}
+
 type readProcessArgs struct {
-	processID
+	processSelector
 	Timeout *int   `json:"timeout_ms,omitempty"`
 	Offset  int    `json:"offset,omitempty"`
 	Length  int    `json:"length,omitempty"`
@@ -44,7 +50,7 @@ type readProcessArgs struct {
 }
 
 type interactProcessArgs struct {
-	processID
+	processSelector
 	Input         string `json:"input"`
 	Timeout       *int   `json:"timeout_ms,omitempty"`
 	WaitForPrompt *bool  `json:"wait_for_prompt,omitempty"`
@@ -53,17 +59,20 @@ type interactProcessArgs struct {
 
 type processState struct {
 	processID
-	Status          string `json:"status"`
-	ExitCode        *int   `json:"exit_code,omitempty"`
-	OutputBytes     *int64 `json:"output_bytes"`
-	EarliestCursor  *int64 `json:"earliest_cursor"`
-	DurationMS      *int64 `json:"duration_ms,omitempty"`
-	Type            string `json:"type"`
-	Shell           string `json:"shell,omitempty"`
-	RuntimeMS       int64  `json:"runtimeMs"`
-	WaitingForInput bool   `json:"waiting_for_input"`
-	IsBlocked       bool   `json:"isBlocked"`
-	TimeoutMS       *int   `json:"timeoutMs,omitempty"`
+	TaskID          string     `json:"task_id,omitempty"`
+	StartedAt       *time.Time `json:"started_at,omitempty"`
+	EndedAt         *time.Time `json:"ended_at,omitempty"`
+	Status          string     `json:"status"`
+	ExitCode        *int       `json:"exit_code,omitempty"`
+	OutputBytes     *int64     `json:"output_bytes"`
+	EarliestCursor  *int64     `json:"earliest_cursor"`
+	DurationMS      *int64     `json:"duration_ms,omitempty"`
+	Type            string     `json:"type"`
+	Shell           string     `json:"shell,omitempty"`
+	RuntimeMS       int64      `json:"runtimeMs"`
+	WaitingForInput bool       `json:"waiting_for_input"`
+	IsBlocked       bool       `json:"isBlocked"`
+	TimeoutMS       *int       `json:"timeoutMs,omitempty"`
 }
 
 type processOutput struct {
@@ -85,6 +94,11 @@ type processList struct {
 	Sessions []processState `json:"sessions"`
 }
 
+type listSessionArgs struct {
+	IncludeFinished *bool `json:"include_finished,omitempty"`
+	Limit           int   `json:"limit,omitempty"`
+}
+
 type macProcessList struct {
 	Processes []struct {
 		PID     int    `json:"pid"`
@@ -99,8 +113,17 @@ func addProcessTools(server *mcp.Server, agent *agentRelay) {
 	boolean := map[string]any{"type": "boolean"}
 	pid := integerSchema(-maxProcessPID, maxProcessPID)
 	wait := integerSchema(0, maxProcessPID)
+	trackedTool := func(name, description string, readOnly bool, required []string, properties map[string]any) *mcp.Tool {
+		properties["pid"] = pid
+		properties["task_id"] = map[string]any{"type": "string", "pattern": markerPattern.String()}
+		tool := workspaceTool(name, description, readOnly, required, properties)
+		tool.InputSchema.(map[string]any)["oneOf"] = []map[string]any{
+			{"required": []string{"task_id"}}, {"required": []string{"pid"}},
+		}
+		return tool
+	}
 	start := workspaceTool(startProcessTool,
-		"Run a shell command on the connected Mac. Supports installed programs, scripts, pipelines and redirection. Use node:local for a fresh Node.js script with each interaction. timeout_ms waits for initial output without stopping an active process.", false,
+		"Run a shell command on the Mac and return a persistent task_id. The task continues across device disconnects and CLI restarts. Use node:local for a fresh Node.js script with each interaction. timeout_ms only waits for initial output.", false,
 		[]string{"command"}, map[string]any{
 			"command": stringSchema(1, maxContentBytes), "timeout_ms": wait,
 			"shell":          enumSchema("sh", "bash", "zsh", "/bin/sh", "/bin/bash", "/bin/zsh"),
@@ -109,53 +132,66 @@ func addProcessTools(server *mcp.Server, agent *agentRelay) {
 	addProcessOutputTool(server, agent, start, func(args startProcessArgs, result processOutput) bool {
 		return (result.Type == "node:local") == (strings.TrimSpace(args.Command) == "node:local")
 	})
-	read := workspaceTool(readProcessTool,
-		"Read one page of terminal output. Offset 0 continues from the previous read, positive offsets address lines, negative offsets read the tail. Use next_cursor to resume by byte position.", true,
-		[]string{"pid"}, map[string]any{
-			"pid": pid, "timeout_ms": wait, "offset": integerSchema(-maxProcessPID, maxProcessPID),
+	read := trackedTool(readProcessTool,
+		"Read persisted terminal output by task_id or legacy pid. Offset 0 continues from the previous read, positive offsets address lines, negative offsets read the tail. Use cursor: 0 to start over or next_cursor to resume by byte position.", true,
+		[]string{}, map[string]any{
+			"timeout_ms": wait, "offset": integerSchema(-maxProcessPID, maxProcessPID),
 			"length": integerSchema(1, 1000), "cursor": map[string]any{"type": "integer", "minimum": 0, "maximum": int64(maxProcessCursor)},
 			"verbose_timing": boolean,
 		})
 	addProcessOutputTool(server, agent, read, func(args readProcessArgs, result processOutput) bool {
-		return result.PID == args.PID
+		return matchesProcess(args.processSelector, result.processState)
 	})
-	interact := workspaceTool(interactProcessTool,
-		"Send input to a running Mac process or a fresh script to a node:local session. Returns new output and waits for the process prompt when requested.", false,
-		[]string{"pid", "input"}, map[string]any{
-			"pid": pid, "input": stringSchema(0, maxContentBytes), "timeout_ms": wait, "wait_for_prompt": boolean, "verbose_timing": boolean,
+	interact := trackedTool(interactProcessTool,
+		"Send input to a running task by task_id or legacy pid, including a fresh script in a node:local session. Returns new output and waits for the process prompt when requested.", false,
+		[]string{"input"}, map[string]any{
+			"input": stringSchema(0, maxContentBytes), "timeout_ms": wait, "wait_for_prompt": boolean, "verbose_timing": boolean,
 		})
 	addProcessOutputTool(server, agent, interact, func(args interactProcessArgs, result processOutput) bool {
-		return result.PID == args.PID
+		return matchesProcess(args.processSelector, result.processState)
 	})
-	stop := workspaceTool(stopProcessTool, "Terminate the process group belonging to a tracked Mac command session.", false,
-		[]string{"pid"}, map[string]any{"pid": pid})
+	stop := trackedTool(stopProcessTool, "Terminate the process group of a Mac task by task_id or legacy pid.", false,
+		[]string{}, map[string]any{})
 	stop.Annotations.IdempotentHint = true
-	addLoggedTool(server, stop, func(ctx context.Context, _ *mcp.CallToolRequest, args processID) (*mcp.CallToolResult, *processState, error) {
+	addLoggedTool(server, stop, func(ctx context.Context, _ *mcp.CallToolRequest, args processSelector) (*mcp.CallToolResult, *processState, error) {
 		response, err := agent.call(ctx, stopProcessTool, args)
 		if err == deviceError("PROCESS_NOT_FOUND") {
-			return processText(fmt.Sprintf("No active session found for PID %d", args.PID), false), nil, nil
+			return processText("No active task found for the given identifier.", false), nil, nil
 		}
 		if err != nil {
 			return nil, nil, err
 		}
 		var result processState
-		if json.Unmarshal(response, &result) != nil || !validProcessState(result) || result.PID != args.PID || result.Status == "running" {
+		if json.Unmarshal(response, &result) != nil || !validProcessState(result) || !matchesProcess(args, result) ||
+			result.Status == "running" || result.Status == "starting" {
 			return nil, nil, errUnknownResult
 		}
-		return processText(fmt.Sprintf("Successfully terminated session %d", args.PID), false), &result, nil
+		result.Status = publicProcessStatus(result.Status)
+		return processText(fmt.Sprintf("Task %s status: %s", result.TaskID, result.Status), false), &result, nil
 	})
-	list := workspaceTool(listSessionsTool, "List the active command sessions on the current Mac connection.", true,
-		[]string{}, map[string]any{})
-	addAgentTool(server, agent, list, func(_ struct{}, result processList) bool {
-		if result.Sessions == nil || len(result.Sessions) > 4 {
-			return false
+	list := workspaceTool(listSessionsTool, "Find running and recently finished Mac tasks, including tasks from previous connections. Use the returned task_id to read output or manage a task.", true,
+		[]string{}, map[string]any{"include_finished": map[string]any{"type": "boolean", "default": true}, "limit": integerSchema(1, 50)})
+	addLoggedTool(server, list, func(ctx context.Context, _ *mcp.CallToolRequest, args listSessionArgs) (*mcp.CallToolResult, processList, error) {
+		var result processList
+		if args.IncludeFinished == nil {
+			all := true
+			args.IncludeFinished = &all
 		}
-		for _, session := range result.Sessions {
-			if !validProcessState(session) || session.Status != "running" {
-				return false
+		response, err := agent.call(ctx, listSessionsTool, args)
+		if err != nil {
+			return nil, result, err
+		}
+		if json.Unmarshal(response, &result) != nil || result.Sessions == nil || len(result.Sessions) > 50 {
+			return nil, result, errDeviceResult
+		}
+		for index := range result.Sessions {
+			session := &result.Sessions[index]
+			if !validProcessState(*session) {
+				return nil, result, errDeviceResult
 			}
+			session.Status = publicProcessStatus(session.Status)
 		}
-		return true
+		return nil, result, nil
 	})
 	addLoggedTool(server, deviceTool(listMacProcessesTool, "List this Mac user's operating system processes.", "", true),
 		func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, macProcessList, error) {
@@ -214,9 +250,9 @@ func addProcessOutputTool[Args any](server *mcp.Server, agent *agentRelay, tool 
 		message := *output.Output
 		if tool.Name == startProcessTool {
 			if output.Type == "node:local" {
-				message = fmt.Sprintf("Node.js session started with PID %d. Send a complete script with interact_with_process.", output.PID)
+				message = fmt.Sprintf("Node.js task %s started with PID %d. Send a complete script with interact_with_process.", output.TaskID, output.PID)
 			} else {
-				message = fmt.Sprintf("Process started with PID %d (shell: %s)\nInitial output:\n%s", output.PID, output.Shell, message)
+				message = fmt.Sprintf("Task %s started with PID %d (shell: %s)\nInitial output:\n%s", output.TaskID, output.PID, output.Shell, message)
 			}
 		} else if message == "" {
 			message = "(No output in requested range)"
@@ -240,17 +276,28 @@ func addProcessOutputTool[Args any](server *mcp.Server, agent *agentRelay, tool 
 			message += "\nNode.js script timed out."
 		}
 		switch {
-		case output.Status == "timed_out" || output.ScriptTimedOut ||
+		case output.ScriptTimedOut ||
 			(tool.Name == interactProcessTool && output.WaitExpired && output.Status == "running" && !output.WaitingForInput):
 			output.Status = "timeout"
-		case output.Status != "running":
-			output.Status = "finished"
 		case output.WaitingForInput:
 			output.Status = "waiting_for_input"
+		default:
+			output.Status = publicProcessStatus(output.Status)
 		}
 		output.WaitExpired = false
 		return processText(message, failed), output, nil
 	})
+}
+
+func publicProcessStatus(status string) string {
+	switch status {
+	case "exited":
+		return "finished"
+	case "timed_out":
+		return "timeout"
+	default:
+		return status
+	}
 }
 
 func isProcessTool(name string) bool {
@@ -263,7 +310,9 @@ func isProcessTool(name string) bool {
 }
 
 func validProcessState(state processState) bool {
-	if !validSessionPID(state.PID) || state.OutputBytes == nil || state.EarliestCursor == nil ||
+	if !markerPattern.MatchString(state.TaskID) || state.StartedAt == nil || state.StartedAt.IsZero() ||
+		(!validSessionPID(state.PID) && (state.PID != 0 || (state.Status != "starting" && state.Status != "failed"))) ||
+		state.OutputBytes == nil || state.EarliestCursor == nil ||
 		*state.EarliestCursor < 0 || *state.OutputBytes < *state.EarliestCursor || *state.OutputBytes > maxProcessCursor ||
 		(state.DurationMS != nil && *state.DurationMS < 0) || state.RuntimeMS < 0 {
 		return false
@@ -276,15 +325,28 @@ func validProcessState(state processState) bool {
 		return false
 	}
 	switch state.Status {
+	case "starting":
+		return state.ExitCode == nil && state.EndedAt == nil
 	case "running":
-		return state.ExitCode == nil || state.Type == "node:local" && *state.ExitCode >= 0 && *state.ExitCode <= 255
+		return state.EndedAt == nil && (state.ExitCode == nil || state.Type == "node:local" && validExitCode(state.ExitCode))
 	case "terminated", "timed_out", "failed":
-		return state.ExitCode == nil
+		return state.EndedAt != nil && (state.ExitCode == nil || validExitCode(state.ExitCode))
 	case "exited":
-		return state.ExitCode != nil && *state.ExitCode >= 0 && *state.ExitCode <= 255
+		return state.EndedAt != nil && validExitCode(state.ExitCode)
 	default:
 		return false
 	}
+}
+
+func validExitCode(code *int) bool {
+	return code != nil && *code >= 0 && *code <= 255
+}
+
+func matchesProcess(selector processSelector, state processState) bool {
+	if selector.TaskID != "" {
+		return selector.TaskID == state.TaskID
+	}
+	return selector.PID == state.PID
 }
 
 func validSessionPID(pid int) bool {
@@ -306,6 +368,7 @@ type agentProcessLog struct {
 	PID         int    `json:"pid"`
 	Status      string `json:"status"`
 	OutputBytes int64  `json:"output_bytes"`
+	TaskID      string `json:"task_id,omitempty"`
 }
 
 func (entry agentProcessLog) write() {
@@ -320,6 +383,8 @@ func (entry agentProcessLog) write() {
 	}
 	switch entry.Status {
 	case "running", "exited", "terminated", "timed_out", "failed":
-		log.Printf("agent_ws event=%s pid=%d status=%s output_bytes=%d", entry.Event, entry.PID, entry.Status, entry.OutputBytes)
+		if entry.TaskID == "" || markerPattern.MatchString(entry.TaskID) {
+			log.Printf("agent_ws event=%s pid=%d task_id=%s status=%s output_bytes=%d", entry.Event, entry.PID, entry.TaskID, entry.Status, entry.OutputBytes)
+		}
 	}
 }
