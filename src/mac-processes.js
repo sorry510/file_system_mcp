@@ -1,14 +1,12 @@
 import { execFile } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { approveLocally } from './approval.js';
 import { ToolError } from './tool-protocol.js';
 
 const exec = promisify(execFile);
 const psOptions = { env: { LC_ALL: 'C' }, timeout: 2000, maxBuffer: 1024 * 1024 };
 
-export async function listMacProcesses(deadline, signal) {
-    await approveLocally({ tool: 'list_processes', access: 'Process commands and arguments for this Mac account' }, deadline, signal);
+export async function listMacProcesses(signal) {
     const { stdout } = await exec('/bin/ps', ['-axww', '-o', 'pid=,uid=,%cpu=,%mem=,command='], { ...psOptions, signal });
     const processes = [];
     let size = 0;
@@ -46,13 +44,13 @@ export async function killMacProcess(pid, deadline, signal) {
         if (!ancestor || ancestor.parent === parent) break;
         parent = ancestor.parent;
     }
-    await approveLocally({ tool: 'kill_process', pid, process: target.description }, deadline, signal);
     const isSameProcess = async () => {
         const current = await processIdentity(pid, signal);
         return current?.uid === target.uid && current.description === target.description;
     };
     if (!await isSameProcess()) throw new ToolError('PROCESS_NOT_FOUND');
     function send(name) {
+        if (signal.aborted || Date.now() >= deadline) throw new ToolError('CALL_EXPIRED');
         try {
             process.kill(pid, name);
         } catch (error) {

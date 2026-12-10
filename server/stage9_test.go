@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -51,16 +50,11 @@ func TestStage9MacCommandsThroughGateway(t *testing.T) {
 	const inputMarker = "stage9-local-input-fixture"
 	logFile := filepath.Join(workspace, "fixture log.txt")
 	writeStage3File(t, logFile, outputMarker+"\n")
-	writeStage3File(t, filepath.Join(workspace, "python sample.py"), "print(21 * 2)\n")
-	writeStage3File(t, filepath.Join(workspace, "private-fixture.txt"), "private output requires approval\n")
+	writeStage3File(t, filepath.Join(workspace, "python sample.py"),
+		"import sys\nassert not any(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr))\nprint(21 * 2)\n")
 
-	var denyNext atomic.Bool
-	markers, _ := g.startCLIProcess(t, ctx, node, cert, func(code string) string {
-		if denyNext.Swap(false) {
-			return ""
-		}
-		return code
-	}, "MAC_MCP_WORKSPACE="+workspace)
+	// The CLI starts with stdin closed to input and stdout/stderr piped, without a pseudo-terminal.
+	markers, _ := g.startCLI(t, ctx, node, cert, "MAC_MCP_WORKSPACE="+workspace)
 	marker := nextCLIMarker(t, ctx, markers)
 	waitForCLIPing(t, ctx, session, marker)
 	call := func(tool string, args map[string]any) toolOutcome { return callDeviceTool(ctx, session, tool, args) }
@@ -85,8 +79,6 @@ func TestStage9MacCommandsThroughGateway(t *testing.T) {
 
 	requireToolError(t, call(startProcessTool, map[string]any{"command": "rm fixture"}), "COMMAND_DENIED")
 	requireToolError(t, call(startProcessTool, map[string]any{"command": "printf ok | /bin/rm fixture", "shell": "bash"}), "COMMAND_DENIED")
-	denyNext.Store(true)
-	requireToolError(t, call(startProcessTool, map[string]any{"command": "cat private-fixture.txt"}), "APPROVAL_DENIED")
 	manages := stage3Result[processList](t, call(listSessionsTool, nil))
 	if len(manages.Sessions) != 0 {
 		t.Fatal("a rejected command created a session")
@@ -151,8 +143,6 @@ func TestStage9MacCommandsThroughGateway(t *testing.T) {
 	}
 
 	echo := start("cat", 0)
-	denyNext.Store(true)
-	requireToolError(t, call(interactProcessTool, map[string]any{"pid": echo.PID, "input": "denied input"}), "APPROVAL_DENIED")
 	interaction := stage3Result[processOutput](t, call(interactProcessTool, map[string]any{"pid": echo.PID, "input": inputMarker}))
 	if strings.TrimSpace(*interaction.Output) != inputMarker {
 		t.Fatal("interact_with_process did not return the reply to its input")
@@ -198,8 +188,6 @@ func TestStage9MacCommandsThroughGateway(t *testing.T) {
 		t.Cleanup(func() { _ = target.Process.Kill() })
 		ended := make(chan error, 1)
 		go func() { ended <- target.Wait() }()
-		denyNext.Store(true)
-		requireToolError(t, call(killProcessTool, map[string]any{"pid": target.Process.Pid}), "APPROVAL_DENIED")
 		killed := stage3Result[processID](t, call(killProcessTool, map[string]any{"pid": target.Process.Pid}))
 		if killed.PID != target.Process.Pid {
 			t.Fatal("kill_process returned a different PID")

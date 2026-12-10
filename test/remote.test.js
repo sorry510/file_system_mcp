@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { EventEmitter, once } from 'node:events';
+import { EventEmitter, on, once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { tmpdir, userInfo } from 'node:os';
@@ -112,9 +112,13 @@ test('the remote CLI authenticates, handles calls, and reconnects over TLS', { t
         command: 'uname -s', shell: '/tmp/untrusted-shell'
     } }), { type: 'result', id: 'host-options', error: { code: 'INVALID_ARGUMENTS' } });
     if (process.platform === 'darwin') {
-        assert.deepEqual(await sendCall(first, { ...call, id: 'unapproved-shell', tool: 'start_process', args: {
-            command: 'printf hello', shell: 'sh'
-        } }), { type: 'result', id: 'unapproved-shell', error: { code: 'APPROVAL_REQUIRED' } });
+        const shell = await sendCall(first, { ...call, id: 'headless-shell', tool: 'start_process', args: {
+            command: 'test ! -t 0 && test ! -t 1 && test ! -t 2 && printf hello', shell: 'sh'
+        } });
+        assert.equal(shell.type, 'result');
+        assert.equal(shell.id, 'headless-shell');
+        assert.equal(shell.result?.exit_code, 0);
+        assert.equal(shell.result?.output, 'hello');
     }
     const secondConnection = once(connected, 'ready', { signal: t.signal });
     first.close(1001);
@@ -183,8 +187,11 @@ test('the CLI shows remote usage and rejects clear-text WebSocket URLs', async (
 });
 
 async function sendCall(socket, call) {
-    const response = once(socket, 'message');
+    const messages = on(socket, 'message', { close: ['close'] });
     socket.send(JSON.stringify(call));
-    const [data] = await response;
-    return JSON.parse(data.toString());
+    for await (const [data] of messages) {
+        const message = JSON.parse(data.toString());
+        if (message.type !== 'log') return message;
+    }
+    throw new Error('The device disconnected before returning a tool result.');
 }

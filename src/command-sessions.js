@@ -1,6 +1,5 @@
 import { EventEmitter } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
-import { approveLocally } from './approval.js';
 import { planMacCommand } from './mac-command-policy.js';
 import { killMacProcess, listMacProcesses } from './mac-processes.js';
 import { startMacCommand } from './mac-runtime.js';
@@ -154,11 +153,6 @@ export function createCommandSessions(workspace) {
 
         const completed = sessions.size >= maxSessions && [...sessions.values()].find(session => session.status !== 'running');
         if (sessions.size >= maxSessions && !completed) throw new ToolError('PROCESS_LIMIT');
-        if (!virtual) {
-            await approveLocally({
-                tool: 'start_process', command: args.command, shell: plan.executable, cwd: workspace?.root ?? process.cwd()
-            }, deadline, signal);
-        }
         const time = remaining(deadline);
         if (!time || signal.aborted) throw new ToolError('CALL_EXPIRED');
         if (completed) evict(completed);
@@ -261,16 +255,13 @@ export function createCommandSessions(workspace) {
             if (tool === 'list_sessions') {
                 return { sessions: [...sessions.values()].filter(session => session.status === 'running').map(stateOf) };
             }
-            if (tool === 'list_processes') return listMacProcesses(deadline, signal);
+            if (tool === 'list_processes') return listMacProcesses(signal);
             const session = sessions.get(args.pid);
             if (tool === 'kill_process' && session?.status !== 'running') return killMacProcess(args.pid, deadline, signal);
             if (!session) throw new ToolError('PROCESS_NOT_FOUND');
             const startedAt = performance.now();
             if (tool === 'interact_with_process') {
                 if (session.status !== 'running') throw new ToolError('PROCESS_INPUT_CLOSED');
-                if (session.type === 'node:local' || (args.input !== '\x03' && args.input !== '\x04')) {
-                    await approveLocally({ tool, pid: args.pid, input: args.input }, deadline, signal);
-                }
                 if (session.type === 'node:local') return runNode(session, args, deadline, signal, startedAt);
                 const before = session.output.total;
                 const atPrompt = session.output.promptSince(session.lastInputCursor ?? 0);

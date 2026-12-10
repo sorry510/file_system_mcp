@@ -100,7 +100,7 @@ func addProcessTools(server *mcp.Server, agent *agentRelay) {
 	pid := integerSchema(-maxProcessPID, maxProcessPID)
 	wait := integerSchema(0, maxProcessPID)
 	start := workspaceTool(startProcessTool,
-		"Run a shell command on the connected Mac after approval in the Mac terminal. Supports installed programs, scripts, pipelines and redirection. Use node:local for a fresh Node.js script with each interaction. timeout_ms waits for initial output without stopping an active process.", false,
+		"Run a shell command on the connected Mac. Supports installed programs, scripts, pipelines and redirection. Use node:local for a fresh Node.js script with each interaction. timeout_ms waits for initial output without stopping an active process.", false,
 		[]string{"command"}, map[string]any{
 			"command": stringSchema(1, maxContentBytes), "timeout_ms": wait,
 			"shell":          enumSchema("sh", "bash", "zsh", "/bin/sh", "/bin/bash", "/bin/zsh"),
@@ -120,7 +120,7 @@ func addProcessTools(server *mcp.Server, agent *agentRelay) {
 		return result.PID == args.PID
 	})
 	interact := workspaceTool(interactProcessTool,
-		"Send input to a running Mac process or a fresh script to a node:local session. Returns new output and waits for a prompt when requested. Text input requires approval in the Mac terminal.", false,
+		"Send input to a running Mac process or a fresh script to a node:local session. Returns new output and waits for the process prompt when requested.", false,
 		[]string{"pid", "input"}, map[string]any{
 			"pid": pid, "input": stringSchema(0, maxContentBytes), "timeout_ms": wait, "wait_for_prompt": boolean, "verbose_timing": boolean,
 		})
@@ -157,7 +157,7 @@ func addProcessTools(server *mcp.Server, agent *agentRelay) {
 		}
 		return true
 	})
-	addLoggedTool(server, deviceTool(listMacProcessesTool, "List this Mac user's operating system processes after local approval.", "", true),
+	addLoggedTool(server, deviceTool(listMacProcessesTool, "List this Mac user's operating system processes.", "", true),
 		func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, macProcessList, error) {
 			var result macProcessList
 			response, err := agent.call(ctx, listMacProcessesTool, struct{}{})
@@ -179,7 +179,7 @@ func addProcessTools(server *mcp.Server, agent *agentRelay) {
 			}
 			return processText(message.String(), false), result, nil
 		})
-	kill := workspaceTool(killProcessTool, "Terminate a Mac process by positive PID. Processes outside a command session require local approval.",
+	kill := workspaceTool(killProcessTool, "Terminate a process owned by this Mac user by positive PID. The Mac CLI, its ancestors and system processes are protected.",
 		false, []string{"pid"}, map[string]any{"pid": integerSchema(1, maxProcessPID)})
 	addLoggedTool(server, kill, func(ctx context.Context, _ *mcp.CallToolRequest, args processID) (*mcp.CallToolResult, processID, error) {
 		var result processID
