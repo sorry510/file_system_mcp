@@ -44,15 +44,15 @@ function binaryResult(path) {
     return { path, format: 'binary', content: 'Binary file. Use get_file_info to inspect its metadata.' };
 }
 
-export async function readLocalFile(name, args) {
+export async function readLocalFile(name, args, stat) {
     const { path, options } = args;
     const image = await readRaster(name, path, options);
     if (image) return image;
     const kind = isPDF(name) ? 'pdf' : officeKind(name);
     if (kind) return { path, ...await fromBuffer(readBytes(name, MAX_DOCUMENT_BYTES), kind, args) };
     if (args.sheet !== undefined || args.range !== undefined) throw new ToolError('INVALID_ARGUMENTS');
-    if (isBinary(readFileHead(name))) return binaryResult(path);
-    return textResult(path, readTextPage(name, args));
+    const page = readTextPage(name, args, { stat, isBinary });
+    return page === null ? binaryResult(path) : textResult(path, page);
 }
 
 export async function readURLFile(args) {

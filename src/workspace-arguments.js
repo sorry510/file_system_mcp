@@ -57,6 +57,14 @@ export function isWorkspaceTool(tool) {
     return fileArguments.has(tool);
 }
 
+const localReads = new Set([
+    'list_files', 'list_directory', 'get_file_info', 'read_multiple_files', 'workspace_directory_page', 'workspace_file_preview'
+]);
+
+export function isLocalWorkspaceRead(tool, args) {
+    return localReads.has(tool) || (tool === 'read_file' && !args.isUrl);
+}
+
 export function validWorkspaceArguments(tool, args) {
     const [required, optional = {}] = fileArguments.get(tool);
     for (const name of Object.keys(required)) {

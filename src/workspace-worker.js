@@ -2,6 +2,7 @@ import { opendirSync } from 'node:fs';
 import {
     MAX_BATCH_BYTES, MAX_DIRECTORY_SCAN_ENTRIES, MAX_LIST_ENTRIES, ToolError, identityOf, pathParts
 } from './tool-protocol.js';
+import { isLocalWorkspaceRead } from './workspace-arguments.js';
 import { checkWorkspace, enterDirectory, enterWorkspace, fileErrorCode, inspect, revisionOf, sameVersion } from './workspace-fs.js';
 import { describeFile, readLocalFile, readURLFile } from './workspace-read.js';
 import { searchWorkspace } from './workspace-search.js';
@@ -73,7 +74,8 @@ function listDirectory(workspace, path, maxDepth, { offset = 0, revision } = {})
 }
 
 function readWorkspaceFile(workspace, name, args) {
-    if (!inspect(name).isDirectory()) return readLocalFile(name, args);
+    const stat = inspect(name);
+    if (!stat.isDirectory()) return readLocalFile(name, args, stat);
     enterDirectory(name);
     checkWorkspace(workspace);
     const { entries, truncated } = listDirectory(workspace, args.path, 1);
@@ -83,19 +85,26 @@ function readWorkspaceFile(workspace, name, args) {
 
 async function readBatch(workspace, paths) {
     let size = 0;
+    let previousParent;
+    let directory;
     const files = [];
     for (const path of paths) {
         try {
             const parts = pathParts(path, true);
             const file = parts.pop() ?? '.';
-            enterWorkspace(workspace, parts);
+            const parent = parts.join('/');
+            if (parent !== previousParent || checkWorkspace(workspace) !== directory) {
+                directory = enterWorkspace(workspace, parts);
+                previousParent = parent;
+            }
             const result = await readWorkspaceFile(workspace, file, { path });
-            checkWorkspace(workspace);
+            if (checkWorkspace(workspace) !== directory) previousParent = undefined;
             const bytes = Buffer.byteLength(JSON.stringify(result)) + 1;
             if (size + bytes > MAX_BATCH_BYTES) throw new ToolError('BATCH_LIMIT');
             size += bytes;
             files.push(result);
         } catch (error) {
+            previousParent = undefined;
             files.push({ path, error: fileErrorCode(error) });
         }
     }
@@ -134,12 +143,25 @@ async function run(workspace, tool, args) {
     return result;
 }
 
-process.once('message', async ({ workspace, tool, args }) => {
+const persistent = process.argv[2] === 'local-reads';
+
+async function respond({ workspace, tool, args }) {
     let reply;
     try {
+        if (persistent) {
+            if (!isLocalWorkspaceRead(tool, args)) throw new ToolError('UNSUPPORTED_TOOL');
+            process.chdir(workspace.root);
+        }
         reply = { result: await run(workspace, tool, args) };
     } catch (error) {
         reply = { error: fileErrorCode(error) };
     }
-    process.send(reply, () => process.disconnect());
-});
+    if (process.connected) process.send(reply, () => { if (!persistent && process.connected) process.disconnect(); });
+}
+
+if (persistent) {
+    process.on('message', respond);
+    process.once('disconnect', () => process.exit(0));
+} else {
+    process.once('message', respond);
+}

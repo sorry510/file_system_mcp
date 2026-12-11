@@ -64,5 +64,6 @@ Desktop Commander 参考范围是 `remote` 的命令行体验和设备本地执�
 | [8 文件操作与搜索](stages/stage-08-file-operations.md) | 写入需将工作区设置为具体项目目录 | 在临时工作区验证批量读取、写入、追加、精确编辑、移动、搜索和路径限制 | 源码已实现，网页版待验收 |
 | [9 Mac 本机命令会话](stages/stage-09-command-sessions.md) | Mac CLI 连接网关 | 在无 TTY 的环境中验证 Python 脚本、Shell 组合、输出分页、交互、任务持久化、断线恢复和 WSS 日志 | 本地端到端通过，网页版待验收 |
 | [10 ChatGPT 网页文件面板](stages/stage-10-workspace-ui.md) | OAuth 和 Mac CLI 链路可用，已配置工作区 | 打开目录、按需预览、编辑 Markdown，并验证并发保存冲突 | 本地端到端通过，网页版待验收 |
+| [11 Mac 文件读取与搜索提速](stages/stage-11-workspace-performance.md) | Mac CLI 已配置工作区，ripgrep 按需安装 | 同一批文件比较常驻读取、批量读取与递归搜索，核对结果和取消行为 | 本地端到端通过，8 文件批量流程实测 80.2 倍 |
 
 主线是 **Stage 0 → 1 → 2 → 3 → 5**。Stage 2 完成技术闭环，Stage 3 和 Stage 5 完成个人日用版。Stage 4 通过 Mac 本机配置按需启用，仍用同一个 CLI 启停。Stage 6 包括 Registry 发布和其他扩展。

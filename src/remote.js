@@ -39,7 +39,7 @@ export async function runRemote(config, signal) {
         while (!signal.aborted) {
             const connectedFor = await connect(config, probeMarker, calls.respond, commands.followActive, signal);
             desktop.close();
-            workspace.close();
+            workspace.disconnect();
             await calls.waitForIdle();
             if (signal.aborted) return;
             if (connectedFor >= 45_000) retryDelay = 1_000;

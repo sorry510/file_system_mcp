@@ -4,6 +4,7 @@ import ignore from 'ignore';
 import { checkWorkspace, enterDirectory, enterWorkspace, inspect, readBytes } from './workspace-fs.js';
 import { isSensitiveLine, isSensitivePath } from './workspace-privacy.js';
 import { isBinary, isPDF, officeKind } from './workspace-read.js';
+import { matchingRecords } from './workspace-ripgrep.js';
 import { readTextData } from './workspace-text.js';
 import {
     MAX_SEARCH_CONTEXT, MAX_SEARCH_MATCHES, ToolError, identityOf, pathParts
@@ -12,6 +13,9 @@ import {
 const maxScannedEntries = 10_000;
 const maxScannedBytes = 16 * 1024 * 1024;
 const maxLineChars = 240;
+const maxBatchFiles = 1024;
+const maxBatchBytes = 1024 * 1024;
+const nonASCII = /[^\x00-\x7f]/;
 
 function matcher(pattern, ignoreCase, literal) {
     if (literal) {
@@ -84,6 +88,12 @@ export async function searchWorkspace(workspace, args, emit, ready) {
     const contextLines = args.contextLines ?? MAX_SEARCH_CONTEXT;
     const maxMatches = args.maxResults || MAX_SEARCH_MATCHES;
     const cutoff = Date.now() + args.duration;
+    const plain = literal || !/[.*+?^${}()|[\]\\]/.test(args.pattern);
+    const compatible = plain && !/[\r\n]/.test(args.pattern) && (!ignoreCase || !nonASCII.test(args.pattern));
+    let ripgrep = compatible && !byName && !explicitFile ? workspace.ripgrep : undefined;
+    const needle = ignoreCase ? args.pattern.toLowerCase() : args.pattern;
+    let batch = [];
+    let batchBytes = 0;
     let scanned = 0;
     let scannedBytes = 0;
     let matches = 0;
@@ -93,6 +103,42 @@ export async function searchWorkspace(workspace, args, emit, ready) {
     function done() {
         if (!outcome && Date.now() >= cutoff) outcome = 'timed_out';
         return outcome !== undefined;
+    }
+
+    function scanLines(file, text) {
+        const lines = text.split(/\r\n|\r|\n/);
+        if (lines.at(-1) === '') lines.pop();
+        const resultLines = new Map();
+        for (let index = 0; index < lines.length && !done(); index++) {
+            const line = lines[index];
+            if ((!explicitFile && isSensitiveLine(line)) || !test(line)) continue;
+            for (let nearby = Math.max(0, index - contextLines); nearby <= Math.min(lines.length - 1, index + contextLines); nearby++) {
+                if (nearby === index || !resultLines.has(nearby)) resultLines.set(nearby, nearby !== index);
+            }
+            if (++matches >= maxMatches) outcome = 'max_results';
+        }
+        checkWorkspace(workspace);
+        for (const [index, context] of [...resultLines].sort((a, b) => a[0] - b[0])) {
+            const line = lines[index];
+            if (!explicitFile && isSensitiveLine(line)) continue;
+            const snippet = line.length <= maxLineChars ? line : line.slice(0, maxLineChars).toWellFormed() + '…';
+            emit({ type: 'content', file, line: index + 1, match: snippet, context });
+        }
+    }
+
+    function flushBatch() {
+        if (batch.length === 0 || done()) return;
+        checkWorkspace(workspace);
+        // rg reads validated text on stdin. It never opens workspace paths itself.
+        const candidates = matchingRecords(ripgrep, needle, batch.map(({ text }) => ignoreCase ? text.toLowerCase() : text),
+            Math.max(1, cutoff - Date.now()));
+        if (candidates === null) ripgrep = undefined;
+        for (let index = 0; index < batch.length && !done(); index++) {
+            if (candidates && !candidates.has(index)) continue;
+            scanLines(batch[index].file, batch[index].text);
+        }
+        batch = [];
+        batchBytes = 0;
     }
 
     async function scanFile(file, name, stat) {
@@ -119,7 +165,8 @@ export async function searchWorkspace(workspace, args, emit, ready) {
         }
         scannedBytes += Number(stat.size);
         if (scannedBytes > maxScannedBytes) {
-            outcome = 'partial';
+            flushBatch();
+            outcome ??= 'partial';
             return;
         }
         const bytes = readBytes(name, maxScannedBytes, stat);
@@ -132,24 +179,21 @@ export async function searchWorkspace(workspace, args, emit, ready) {
             text = readTextData(bytes);
         }
         if (!explicitFile && /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(text)) return;
-        const lines = text.split(/\r\n|\r|\n/);
-        if (lines.at(-1) === '') lines.pop();
-        const resultLines = new Map();
-        for (let index = 0; index < lines.length && !done(); index++) {
-            const line = lines[index];
-            if ((!explicitFile && isSensitiveLine(line)) || !test(line)) continue;
-            for (let nearby = Math.max(0, index - contextLines); nearby <= Math.min(lines.length - 1, index + contextLines); nearby++) {
-                if (nearby === index || !resultLines.has(nearby)) resultLines.set(nearby, nearby !== index);
+        if (ripgrep && !kind && (!ignoreCase || !nonASCII.test(text)) && !isSensitiveLine(text)) {
+            const recordBytes = Buffer.byteLength(text) + 1;
+            if (recordBytes <= maxBatchBytes) {
+                if (batchBytes + recordBytes > maxBatchBytes) flushBatch();
+                if (done()) return;
+                if (ripgrep) {
+                    batch.push({ file, text });
+                    batchBytes += recordBytes;
+                    if (batch.length >= maxBatchFiles) flushBatch();
+                    return;
+                }
             }
-            if (++matches >= maxMatches) outcome = 'max_results';
         }
-        checkWorkspace(workspace);
-        for (const [index, context] of [...resultLines].sort((a, b) => a[0] - b[0])) {
-            const line = lines[index];
-            if (!explicitFile && isSensitiveLine(line)) continue;
-            const snippet = line.length <= maxLineChars ? line : line.slice(0, maxLineChars).toWellFormed() + '…';
-            emit({ type: 'content', file, line: index + 1, match: snippet, context });
-        }
+        flushBatch();
+        if (!done()) scanLines(file, text);
     }
 
     async function walk(filePath, underRoot, inheritedRules = []) {
@@ -158,12 +202,12 @@ export async function searchWorkspace(workspace, args, emit, ready) {
         const parent = identityOf(inspect('.'));
         try {
             while (!done()) {
-                if (identityOf(inspect('.')) !== parent) throw new ToolError('PATH_CHANGED');
                 checkWorkspace(workspace);
                 const entry = directory.readSync();
                 if (!entry) return;
                 if (++scanned > maxScannedEntries) {
-                    outcome = 'partial';
+                    flushBatch();
+                    outcome ??= 'partial';
                     return;
                 }
                 const file = filePath === '.' ? entry.name : `${filePath}/${entry.name}`;
@@ -198,6 +242,7 @@ export async function searchWorkspace(workspace, args, emit, ready) {
             }
         } finally {
             directory.closeSync();
+            checkWorkspace(workspace);
         }
     }
 
@@ -209,6 +254,7 @@ export async function searchWorkspace(workspace, args, emit, ready) {
         checkWorkspace(workspace);
         await walk(args.path, '');
     }
+    flushBatch();
     checkWorkspace(workspace);
     return { outcome: outcome ?? (incomplete ? 'partial' : 'completed') };
 }

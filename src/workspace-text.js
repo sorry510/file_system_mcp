@@ -17,8 +17,8 @@ function readRange(fd, offset, size) {
     return buffer;
 }
 
-function useFile(name, action) {
-    const { fd, opened } = openRegularFile(name);
+function useFile(name, action, before) {
+    const { fd, opened } = openRegularFile(name, before);
     try {
         const size = Number(opened.size);
         if (!Number.isSafeInteger(size)) throw new ToolError('FILE_TOO_LARGE');
@@ -124,11 +124,17 @@ function readPage(read, size, currentRevision, {
     };
 }
 
-export function readTextPage(name, options) {
+export function readTextPage(name, options, { stat, isBinary } = {}) {
     return useFile(name, (read, size, info) => {
+        const head = isBinary && read(0, Math.min(size, 4096));
+        if (head && isBinary(head)) return null;
         const revision = revisionOf(identityOf(info) + ':' + info.size + ':' + info.mtimeNs + ':' + info.ctimeNs);
-        return readPage(read, size, revision, options);
-    });
+        const readPageBytes = (offset, length) => {
+            if (head && offset + length <= head.length) return head.subarray(offset, offset + length);
+            return read(offset, length);
+        };
+        return readPage(readPageBytes, size, revision, options);
+    }, stat);
 }
 
 export function readBufferPage(bytes, options) {

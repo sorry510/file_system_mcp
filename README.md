@@ -32,6 +32,8 @@ Stage 9 通过 Mac 本机 Shell 直接运行已安装的命令和脚本，支持
 
 Stage 10 在 ChatGPT 网页内提供文件预览、按需展开的目录树和 Markdown 编辑。运行 `read_file` 或 `list_directory` 打开面板。Markdown 写入受工作区和文件版本约束。 [Stage 10 网页文件面板](doc/stages/stage-10-workspace-ui.md)
 
+Stage 11 复用 Mac 本地文件读取进程，并在 Mac 装有 `rg` 时加速普通文本搜索。 [Stage 11 实现与基准](doc/stages/stage-11-workspace-performance.md)
+
 ## 单窗口操作
 
 在 Mac 编译 Swift 辅助程序并选择一个前台窗口后，`remote` 可以提供截图和控件点击。 [Stage 4 编译、权限和配置](doc/stages/stage-04-desktop-control.md)

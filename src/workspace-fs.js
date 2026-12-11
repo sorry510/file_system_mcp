@@ -109,16 +109,16 @@ export function readBytes(name, limit, before = inspect(name)) {
     try {
         if (opened.size > BigInt(limit)) throw new ToolError('FILE_TOO_LARGE');
 
-        const buffer = Buffer.alloc(limit + 1);
+        const size = Number(opened.size);
+        const buffer = Buffer.allocUnsafe(size);
         let length = 0;
         while (length < buffer.length) {
             const amount = readSync(fd, buffer, length, buffer.length - length, null);
             if (amount === 0) break;
             length += amount;
         }
-        if (length > limit) throw new ToolError('FILE_TOO_LARGE');
-        if (!sameVersion(inspect(name), opened)) throw new ToolError('PATH_CHANGED');
-        return buffer.subarray(0, length);
+        if (length !== size || !sameVersion(inspect(name), opened)) throw new ToolError('PATH_CHANGED');
+        return buffer;
     } finally {
         closeSync(fd);
     }
