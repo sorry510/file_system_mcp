@@ -54,7 +54,7 @@ export function directoryPage({ path, offset = 0, revision }) {
 }
 
 function canEdit(workspace, file, path, size) {
-    if (!workspace.writable || size > MAX_CONTENT_BYTES || !isMarkdownPath(path)) return false;
+    if (size > MAX_CONTENT_BYTES || !isMarkdownPath(path)) return false;
     try {
         checkWritePath(workspace, realpathSync.native(file));
         return true;

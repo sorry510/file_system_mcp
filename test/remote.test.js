@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { EventEmitter, on, once } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { tmpdir, userInfo } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -152,22 +152,26 @@ test('the remote CLI authenticates, handles calls, and reconnects over TLS', { t
     );
 });
 
-test('a filesystem root or home-level workspace refuses file mutations', async () => {
-    const home = userInfo().homedir;
+test('a filesystem root or home-level workspace allows file writes and Markdown editing', async t => {
+    const home = realpathSync(userInfo().homedir);
+    const fixture = mkdtempSync(join(home, 'personal-mac-mcp-write-'));
+    t.after(() => rmSync(fixture, { recursive: true, force: true }));
+    const notes = join(fixture, 'notes.md');
+    const envFile = join(fixture, 'remote.env');
     for (const workspacePath of ['/', home, join(home, '..')]) {
-        const workspace = await createWorkspaceTools({ workspacePath });
+        const workspace = await createWorkspaceTools({ workspacePath, envFile });
         try {
-            for (const [tool, args] of [
-                ['write_file', { path: 'notes.txt', content: 'updated' }],
-                ['edit_block', { file_path: 'notes.txt', old_string: 'old', new_string: 'updated' }],
-                ['workspace_save_markdown', { path: 'notes.md', content: 'updated', revision: '0'.repeat(64) }],
-                ['move_file', { source: 'notes.txt', destination: 'moved.txt' }],
-                ['create_directory', { path: 'new-directory' }]
-            ]) {
-                await assert.rejects(workspace.call(tool, args, Date.now() + 5_000), {
-                    message: 'WORKSPACE_WRITE_DISABLED'
-                });
-            }
+            const path = relative(workspacePath, notes);
+            const call = (tool, args) => workspace.call(tool, args, Date.now() + 5_000, t.signal);
+            await call('write_file', { path, content: 'original' });
+            const preview = await call('workspace_file_preview', { path });
+            assert.equal(preview.content, 'original');
+            assert.equal(preview.editable, true);
+            await call('workspace_save_markdown', { path, content: 'updated', revision: preview.revision });
+            assert.equal(readFileSync(notes, 'utf8'), 'updated');
+            await assert.rejects(call('write_file', { path: relative(workspacePath, envFile), content: '' }), {
+                message: 'WRITE_PATH_DENIED'
+            });
         } finally {
             workspace.close();
         }

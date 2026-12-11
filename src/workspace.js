@@ -1,12 +1,11 @@
 import { fork } from 'node:child_process';
 import { lstat, realpath } from 'node:fs/promises';
-import { userInfo } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createSearchSessions, searchTools } from './search-sessions.js';
 import { ToolError, identityOf, pathParts } from './tool-protocol.js';
 import { isLocalWorkspaceRead } from './workspace-arguments.js';
-import { checkWritePath, inside, isMarkdownPath } from './workspace-fs.js';
+import { checkWritePath, isMarkdownPath } from './workspace-fs.js';
 import { findRipgrep } from './workspace-ripgrep.js';
 import { writeDestination, writeTools } from './workspace-write.js';
 
@@ -24,17 +23,6 @@ async function loadWorkspace(configuredPath) {
         return { root, identity: identityOf(stat) };
     } catch {
         throw new Error('MAC_MCP_WORKSPACE must be an accessible absolute directory.');
-    }
-}
-
-async function canWriteWorkspace(root) {
-    try {
-        const home = await realpath(userInfo().homedir);
-        const fold = value => value.normalize('NFD').toLowerCase();
-        return !inside(fold(root), fold(home));
-    } catch {
-        // Keep reads available if the account's home directory cannot be verified.
-        return false;
     }
 }
 
@@ -160,7 +148,6 @@ function createReadWorker(workspace) {
 }
 
 function writePaths(workspace, tool, args) {
-    if (!workspace.writable) throw new ToolError('WORKSPACE_WRITE_DISABLED');
     if (tool === 'workspace_save_markdown' && !isMarkdownPath(args.path)) throw new ToolError('UNSUPPORTED_FILE_TYPE');
     if (tool === 'move_file') {
         for (const path of [args.source, args.destination]) {
@@ -175,8 +162,7 @@ function writePaths(workspace, tool, args) {
 export async function createWorkspaceTools(config) {
     const workspace = await loadWorkspace(config.workspacePath);
     if (workspace) {
-        workspace.writable = await canWriteWorkspace(workspace.root);
-        if (workspace.writable) workspace.protectedPaths = await managedPaths(config);
+        workspace.protectedPaths = await managedPaths(config);
         workspace.ripgrep = await findRipgrep(workspace);
     }
     const searches = createSearchSessions(workspace, runWorker);

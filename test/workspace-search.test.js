@@ -10,7 +10,7 @@ import { searchWorkspace } from '../src/workspace-search.js';
 import { createWorkspaceTools } from '../src/workspace.js';
 
 test('ripgrep returns record indexes for validated multiline text', async t => {
-    const executable = await findRipgrep({ root: tmpdir(), writable: false });
+    const executable = await findRipgrep({ root: tmpdir() });
     if (!executable) return t.skip('ripgrep is optional');
     assert.deepEqual(matchingRecords(executable, '-word', ['start\n-word-word', 'other', '-word\rhere'], 2000), new Set([0, 2]));
     assert.deepEqual(matchingRecords(executable, 'missing', ['safe text'], 2000), new Set());
@@ -36,7 +36,7 @@ test('recursive text search preserves matches and context with and without ripgr
     })) await writeFile(join(root, name), body);
     await link(join(root, 'hard.txt'), join(root, 'alias.txt'));
     await symlink('text.txt', join(root, 'symbolic.txt'));
-    const workspace = { root, identity: identityOf(await lstat(root, { bigint: true })), writable: true };
+    const workspace = { root, identity: identityOf(await lstat(root, { bigint: true })) };
     const executable = await findRipgrep(workspace);
     async function search(ripgrep, args) {
         const hits = [];

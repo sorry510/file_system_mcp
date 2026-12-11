@@ -12,7 +12,7 @@ Mac CLI 收到第一次本地文件读取时启动一个子进程。后续读取
 
 Mac CLI 启动时在本机 `PATH` 和常用安装目录中查找 `rg`。普通递归文本搜索先按工作区、忽略规则、文件类型和敏感内容筛选，再分批将已校验的文本传给 `rg`。`rg` 从标准输入筛选候选文件，文件路径、行号、上下文和分页由原有搜索逻辑处理。搜索按文件实际大小分配读缓冲区。停止搜索会终止本次搜索的进程组。
 
-文件名搜索、复杂正则、Office 文档和部分 Unicode 忽略大小写匹配走原有逻辑。找不到 `rg` 或调用失败时也可用原有搜索。Mac 可用 `brew install ripgrep` 安装，随后用现有 `.env` 执行 `npm start`。 [Homebrew ripgrep](https://formulae.brew.sh/formula/ripgrep)
+文件名搜索、复杂正则、Office 文档和部分 Unicode 忽略大小写匹配走原有逻辑。客户端从工作区之外选择 `rg`。工作区设为 `/`、找不到可用的 `rg` 或调用失败时，文本搜索使用内置匹配。Mac 可用 `brew install ripgrep` 安装，随后用现有 `.env` 执行 `npm start`。 [Homebrew ripgrep](https://formulae.brew.sh/formula/ripgrep)
 
 ## 同一批文件实测
 

@@ -13,7 +13,7 @@ export async function findRipgrep(workspace) {
         const candidate = join(directory, 'rg');
         try {
             const executable = await realpath(candidate);
-            if (workspace.writable && (inside(root, fold(candidate)) || inside(root, fold(executable)))) continue;
+            if (inside(root, fold(candidate)) || inside(root, fold(executable))) continue;
             if (!(await stat(executable)).isFile()) continue;
             await access(executable, constants.X_OK);
             return executable;
